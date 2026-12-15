@@ -22,6 +22,6 @@ balances) is available than the bare id.
 
 - [ ] (a) Check Harvest's API docs for a retainers endpoint
       (https://help.getharvest.com/api-v2).
-- [ ] (b) If one exists, fetching it becomes a follow-up task in Tender's plans.
-- [ ] (c) Otherwise, note each retainer's deposits from the Harvest UI so they
-      can be entered in Tender's manual import step.
+- [ ] (b) If one exists, fetching it becomes a follow-up task for whatever tool imports your export.
+- [ ] (c) Otherwise, record each retainer's deposits from the Harvest UI for your
+      import.

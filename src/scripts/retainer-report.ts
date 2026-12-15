@@ -59,27 +59,18 @@ export function summarizeRetainers(rows: RetainerInvoiceRow[]): RetainerSummary[
           issueDate: r.issue_date,
           state: r.state,
         })),
-        total: sorted.reduce((s, r) => s + r.amount, 0),
+        total: Math.round(sorted.reduce((s, r) => s + r.amount, 0) * 100) / 100,
         retainerKeys: [...g.keys].sort(),
       };
     });
 }
 
 async function main() {
-  const raw = await q<Omit<RetainerInvoiceRow, "amount" | "issue_date"> & { amount: string | null; issue_date: Date | string | null }>(
+  const rows = await q<RetainerInvoiceRow>(
     `SELECT id, number, retainer_id, client_id, amount, issue_date, state, raw_json
        FROM invoices WHERE retainer_id IS NOT NULL ORDER BY retainer_id, issue_date, id`,
   );
-  const summaries = summarizeRetainers(
-    raw.map((r) => ({
-      ...r,
-      amount: Number(r.amount ?? 0),
-      issue_date:
-        r.issue_date instanceof Date
-          ? r.issue_date.toISOString().slice(0, 10)
-          : (r.issue_date ?? ""),
-    })),
-  );
+  const summaries = summarizeRetainers(rows);
   if (summaries.length === 0) {
     console.log("No invoices with a retainer_id found.");
     return;

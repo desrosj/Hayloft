@@ -28,6 +28,11 @@ describe("summarizeRetainers", () => {
     expect(out[1]!.retainerKeys).toEqual(["retainer", "retainer.retainer_balance", "retainer_id"]);
   });
 
+  it("rounds the total to cents", () => {
+    const out = summarizeRetainers([row(1, 5, 0.1, "2024-01-01"), row(2, 5, 0.2, "2024-01-02")]);
+    expect(out[0]!.total).toBe(0.3);
+  });
+
   it("returns nothing when there are no retainer invoices", () => {
     expect(summarizeRetainers([row(1, null, 10, "2024-01-01")])).toEqual([]);
   });
