@@ -10,6 +10,9 @@
 ## Next
 
 - [ ] Repoint Railway deploy at WebDevStudios/hayloft after publish !! #ops ^os-railway
+- [ ] Fetch Harvest expenses + expense categories and download receipt files (before Harvest is cancelled) !!! #tender ^tn-expenses
+- [ ] Investigate whether Harvest's API exposes retainers; fetch them if so !! #tender ^tn-retainers
+- [ ] Export command: versioned bundle (JSON + receipts) for Tender import !!! #tender ^tn-export
 
 ## Backlog
 
