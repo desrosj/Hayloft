@@ -18,6 +18,7 @@
     "fetch": "tsx src/fetcher/cli.ts",
     "migrate": "tsx src/db/migrate.ts",
     "reindex": "tsx src/scripts/reindex.ts",
+    "retainer-report": "tsx src/scripts/retainer-report.ts",
     "seed-demo": "tsx src/scripts/seed-demo.ts",
     "hash-password": "tsx src/scripts/hash-password.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
