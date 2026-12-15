@@ -176,6 +176,31 @@ describe("writeBundle", () => {
     expect(manifest.receipts.map((r) => r.expense_id)).toEqual([WITH_RECEIPT]);
   });
 
+  it("treats a receipt changed in Harvest since download as missing", async () => {
+    await seedFull();
+    await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
+      { ...fixture.withReceipt, id: 1004 },
+      { ...fixture.withReceipt, id: 1005 },
+    ]);
+    await storeReceipt(1004, BYTES);
+    await storeReceipt(1005, BYTES);
+    // Harvest now reports a different file for 1004 (size) and 1005 (name).
+    await exec(`
+      UPDATE expenses SET receipt = jsonb_set(receipt, '{file_size}', '2048') WHERE id = 1004;
+      UPDATE expenses SET receipt = jsonb_set(receipt, '{file_name}', '"v2.pdf"') WHERE id = 1005;
+    `);
+    const out = join(dir, "export.zip");
+
+    const manifest = await writeBundle(out);
+    const names = [...(await readZip(out)).keys()];
+
+    expect(manifest.missing_receipts).toEqual([1004, 1005]);
+    expect(manifest.receipts.map((r) => r.expense_id)).toEqual([WITH_RECEIPT]);
+    expect(names.filter((n) => n.startsWith("receipts/"))).toEqual([
+      `receipts/${WITH_RECEIPT}/stock.pdf`,
+    ]);
+  });
+
   it("writes empty jsonl files for empty tables", async () => {
     const out = join(dir, "export.zip");
 

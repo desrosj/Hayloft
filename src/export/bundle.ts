@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type pg from "pg";
 import yazl from "yazl";
+import { RECEIPTS_TO_DOWNLOAD_SQL } from "../fetcher/receipts.js";
 import { named, q, withTx } from "../lib/db.js";
 import { EXPORT_TABLES } from "./tables.js";
 
@@ -118,16 +119,6 @@ function hayloftVersion(): string {
   return pkg.version;
 }
 
-// Same rule as the receipt downloader: only an object counts as a receipt.
-const MISSING_RECEIPTS_SQL = `
-  SELECT e.id
-  FROM expenses e
-  LEFT JOIN expense_receipts r ON r.expense_id = e.id
-  WHERE e.receipt IS NOT NULL AND jsonb_typeof(e.receipt) = 'object'
-    AND r.expense_id IS NULL
-  ORDER BY e.id
-`;
-
 /** JSONL text for one table, in chunks of about CHUNK_CHARS. */
 async function* jsonl(
   table: string,
@@ -183,6 +174,11 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
       tables[table] = count;
     }
 
+    // Missing = the downloader's work list: never downloaded, or changed in
+    // Harvest since. Changed (stale) files are left out of the zip.
+    const missing = (await rows<{ id: number }>(db, RECEIPTS_TO_DOWNLOAD_SQL)).map((m) => m.id);
+    const missingSet = new Set(missing);
+
     // Receipt contents are read one at a time: they can be large.
     const stored = await rows<{
       expense_id: number;
@@ -195,6 +191,7 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
     );
     const receipts: Manifest["receipts"] = [];
     for (const r of stored) {
+      if (missingSet.has(r.expense_id)) continue;
       const [row] = await rows<{ content: Buffer }>(
         db,
         "SELECT content FROM expense_receipts WHERE expense_id = @id",
@@ -221,8 +218,6 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
       });
     }
 
-    const missing = await rows<{ id: number }>(db, MISSING_RECEIPTS_SQL);
-
     const manifest: Manifest = {
       format: "hayloft-export",
       format_version: 1,
@@ -230,7 +225,7 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
       hayloft_version: hayloftVersion(),
       tables,
       receipts,
-      missing_receipts: missing.map((m) => m.id),
+      missing_receipts: missing,
     };
     // Last entry: its counts are the rows actually written above.
     zip.addBuffer(Buffer.from(JSON.stringify(manifest, null, 2) + "\n"), "manifest.json");
@@ -251,8 +246,9 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
  * The zip is written beside `outPath` and renamed into place on success; on
  * failure nothing is left behind.
  *
- * `missing_receipts` lists expenses that have a receipt in Harvest but no
- * downloaded file; deciding whether that is acceptable is the caller's job.
+ * `missing_receipts` lists expenses whose receipt in Harvest was never
+ * downloaded or has changed since (those stale files are not written);
+ * deciding whether that is acceptable is the caller's job.
  */
 export async function writeBundle(outPath: string): Promise<Manifest> {
   const partial = `${outPath}.partial-${process.pid}-${randomBytes(4).toString("hex")}`;

@@ -13,7 +13,7 @@ program
   .requiredOption("-o, --out <file>", "Zip file to write, e.g. hayloft-export.zip")
   .option(
     "--allow-missing-receipts",
-    "Write the bundle even if some expense receipts were never downloaded",
+    "Write the bundle even if some expense receipts are not downloaded or out of date",
   )
   .parse(process.argv);
 
@@ -38,7 +38,7 @@ try {
 
   const missing = manifest.missing_receipts;
   if (missing.length > 0) {
-    const list = `${missing.length} expense receipt(s) were never downloaded (expense ids): ${missing.join(", ")}`;
+    const list = `${missing.length} expense receipt(s) not downloaded, or changed in Harvest since (expense ids): ${missing.join(", ")}`;
     if (opts.allowMissingReceipts) {
       console.warn(`⚠ ${list}`);
       console.warn("  Writing the bundle anyway (--allow-missing-receipts).\n");

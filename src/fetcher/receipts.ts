@@ -137,7 +137,7 @@ async function storeReceipt(
       id: expenseId,
       file_name: fallbackFileName(expenseId, meta.file_name),
       content_type: meta.content_type ?? file.contentType,
-      // Same rule as WORK_LIST_SQL: only a JSON number counts as a size.
+      // Same rule as RECEIPTS_TO_DOWNLOAD_SQL: only a JSON number counts as a size.
       file_size: typeof meta.file_size === "number" ? meta.file_size : null,
       sha256: createHash("sha256").update(file.bytes).digest("hex"),
       content: file.bytes,
@@ -145,16 +145,19 @@ async function storeReceipt(
   );
 }
 
-/** Must match the COALESCE in WORK_LIST_SQL so a name-less receipt isn't re-fetched forever. */
+/** Must match the COALESCE in RECEIPTS_TO_DOWNLOAD_SQL so a name-less receipt isn't re-fetched forever. */
 function fallbackFileName(expenseId: number, name: string | null | undefined): string {
   return name ?? `receipt-${expenseId}`;
 }
 
 const HAS_RECEIPT = `e.receipt IS NOT NULL AND jsonb_typeof(e.receipt) = 'object'`;
 
-// Expenses whose receipt is missing from expense_receipts, or whose Harvest
-// file_name/file_size no longer match what we stored.
-const WORK_LIST_SQL = `
+/**
+ * Expenses whose receipt is missing from expense_receipts, or whose Harvest
+ * file_name/file_size no longer match what we stored: the downloader's work
+ * list, and the export's "missing receipts". Selects `id, receipt`.
+ */
+export const RECEIPTS_TO_DOWNLOAD_SQL = `
   SELECT e.id, e.receipt
   FROM expenses e
   LEFT JOIN expense_receipts r ON r.expense_id = e.id
@@ -225,7 +228,7 @@ export async function downloadReceipts(
 ): Promise<ReceiptResult> {
   const withReceipt =
     (await qScalar<number>(`SELECT count(*)::int FROM expenses e WHERE ${HAS_RECEIPT}`)) ?? 0;
-  const work = await q<{ id: number; receipt: ReceiptMeta }>(WORK_LIST_SQL);
+  const work = await q<{ id: number; receipt: ReceiptMeta }>(RECEIPTS_TO_DOWNLOAD_SQL);
 
   const result: ReceiptResult = {
     downloaded: 0,

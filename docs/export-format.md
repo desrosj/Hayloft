@@ -10,7 +10,8 @@ npm run export -- --out hayloft-export.zip
 
 The command prints the row count of every table and the number of receipt
 files. It refuses to write the bundle (exit 1) while any expense has a receipt
-in Harvest that was never downloaded: it lists those expense ids and the
+in Harvest that was never downloaded, or that changed in Harvest (different
+file name or size) since it was downloaded: it lists those expense ids and the
 command to fetch them (`npm run fetch -- --resource expense_receipts`). Pass
 `--allow-missing-receipts` to write the bundle anyway; the ids are then listed
 in the manifest. A failed or refused export never leaves a partial zip at
@@ -70,7 +71,7 @@ other even if a fetch runs at the same time.
 | `receipts[].content_type` | MIME type, or `null` if unknown. |
 | `receipts[].sha256` | Lower-case hex SHA-256 of the file's bytes. |
 | `receipts[].size` | File size in bytes. |
-| `missing_receipts` | Ids of expenses that have a receipt in Harvest but whose file is not in the bundle. Empty unless the export was run with `--allow-missing-receipts`. |
+| `missing_receipts` | Ids of expenses that have a receipt in Harvest but whose file is not in the bundle: never downloaded, or changed in Harvest (file name or size) since the download, in which case the outdated file is left out. Empty unless the export was run with `--allow-missing-receipts`. |
 
 ## data/&lt;table&gt;.jsonl
 
