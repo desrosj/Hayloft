@@ -13,7 +13,8 @@
 
 ## Backlog
 
-- [ ] Test suite scaffold (vitest): db helpers, upsert, auth #quality ^bl-tests
+- [ ] Tests for auth and web routes #quality ^bl-tests
+- [ ] Expenses list/detail pages in the web UI #feature ^bl-expenses-ui
 - [ ] CSV export per list view #feature ^bl-csv
 - [ ] Incremental sync mode docs/polish (`--mode=sync`) #feature ^bl-sync
 - [ ] Optional: rotate Harvest PAT + Railway DB password (never committed; cheap insurance) #ops ^bl-rotate

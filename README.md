@@ -16,7 +16,8 @@ somewhere *you* control, in a format that will still open in twenty years.
 1. **Fetches** your entire Harvest account through the official API — 18+
    resource types including projects, tasks, clients, contacts, team members,
    time entries, invoices (with line items, payments, and messages),
-   estimates, and expenses. Rate-limit aware, resumable, idempotent.
+   estimates, and expenses (with their receipt files, stored in Postgres).
+   Rate-limit aware, resumable, idempotent.
 2. **Serves** the archive as a password-protected web app: dashboard, browse
    pages with period filters, cross-linked detail views, and full-text search
    across projects, people, invoices, and time-entry notes.
@@ -67,6 +68,27 @@ npm run dev
 
 No Harvest account handy? `npm run seed-demo` loads a small fake dataset so
 you can explore the UI.
+
+## Migration export
+
+Moving your data to another tool? `npm run export` writes the whole archive
+(every table as JSON Lines, plus the expense receipt files) into one
+versioned zip. The format is documented in
+[docs/export-format.md](./docs/export-format.md).
+
+```bash
+npm run fetch                              # pull everything, including receipts
+npm run export -- --out hayloft-export.zip
+```
+
+Receipts are downloaded from Harvest into your database and vanish with the
+account, so the export refuses to run (exit 1) and lists the expenses whose
+receipt is not downloaded yet, or changed in Harvest since. Run
+`npm run fetch -- --resource expense_receipts` and export again.
+`--allow-missing-receipts` writes the bundle anyway, with a warning.
+
+**Keep your Harvest account active until `npm run export` runs clean** (no
+missing receipts) and you have a copy of the zip somewhere safe.
 
 ## Deploying
 
