@@ -12,7 +12,9 @@ The command prints the row count of every table and the number of receipt
 files. It refuses to write the bundle (exit 1) while any expense has a receipt
 in Harvest that was never downloaded, or that changed in Harvest (different
 file name or size) since it was downloaded: it lists those expense ids and the
-command to fetch them (`npm run fetch -- --resource expense_receipts`). Pass
+command to fetch them (`npm run fetch -- --resource expense_receipts`). It
+checks this before writing anything, and again against the exported snapshot
+in case a fetch ran meanwhile. Pass
 `--allow-missing-receipts` to write the bundle anyway; the ids are then listed
 in the manifest. A failed or refused export never leaves a partial zip at
 `--out`.
@@ -67,7 +69,7 @@ other even if a fetch runs at the same time.
 | `receipts` | One entry per receipt file in the zip, ordered by `expense_id`. |
 | `receipts[].expense_id` | The expense the receipt belongs to (`id` in `data/expenses.jsonl`). |
 | `receipts[].path` | Path of the file inside the zip. |
-| `receipts[].file_name` | The original file name, as Harvest reported it. Use this, not `path`, as the file's name. |
+| `receipts[].file_name` | The original file name, as Harvest reported it, or `receipt-<expense_id>` when Harvest gave no name. Use this, not `path`, as the file's name. |
 | `receipts[].content_type` | MIME type, or `null` if unknown. |
 | `receipts[].sha256` | Lower-case hex SHA-256 of the file's bytes. |
 | `receipts[].size` | File size in bytes. |
@@ -84,12 +86,16 @@ Hayloft's database columns: same keys and values, though key order may differ.
 Nested objects such as `client`, `project` or `receipt` are kept as Harvest
 sent them.
 
-The one addition: rows of child tables carry their parent's id, which
-Harvest's own child objects do not always include.
+Two additions:
+
+- Rows of child tables carry their parent's id, which Harvest's own child
+  objects do not always include.
+- The single `company` object has `"id": 1`. Harvest's `/company` returns no
+  id; Hayloft adds this one so the row has a key.
 
 | Table | Harvest resource | Added key |
 |---|---|---|
-| `company` | `GET /v2/company` | |
+| `company` | `GET /v2/company` | `id` (`1`) |
 | `users` | `GET /v2/users` | |
 | `roles` | `GET /v2/roles` | |
 | `clients` | `GET /v2/clients` | |
@@ -124,6 +130,12 @@ replaced by `_` and leading dots removed, or `receipt` if nothing is left. The
 `expense_id` directory keeps paths unique even when names repeat. Each file's
 SHA-256 is checked against the one recorded at download time before it is
 written; a mismatch fails the export.
+
+Only receipts of expenses that currently have a receipt in Harvest are
+included. A stored file is left out when Harvest no longer shows a receipt on
+the expense, when the expense is not in the archive, or when Harvest's file
+name or size changed since the download (that expense is then listed in
+`missing_receipts`).
 
 An expense's `receipt` object in `data/expenses.jsonl` still holds Harvest's
 `url` for the file. That URL stops working once the Harvest account is gone;

@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type pg from "pg";
 import yazl from "yazl";
-import { RECEIPTS_TO_DOWNLOAD_SQL } from "../fetcher/receipts.js";
+import { HAS_RECEIPT, RECEIPTS_TO_DOWNLOAD_SQL } from "../fetcher/receipts.js";
 import { named, q, withTx } from "../lib/db.js";
 import { EXPORT_TABLES } from "./tables.js";
 
@@ -119,6 +119,14 @@ function hayloftVersion(): string {
   return pkg.version;
 }
 
+/**
+ * Ids of expenses whose receipt is not (or no longer correctly) downloaded:
+ * the receipt downloader's work list. Pass `db` to read inside a transaction.
+ */
+export async function missingReceipts(db?: pg.PoolClient): Promise<number[]> {
+  return (await rows<{ id: number }>(db, RECEIPTS_TO_DOWNLOAD_SQL)).map((m) => m.id);
+}
+
 /** JSONL text for one table, in chunks of about CHUNK_CHARS. */
 async function* jsonl(
   table: string,
@@ -176,10 +184,12 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
 
     // Missing = the downloader's work list: never downloaded, or changed in
     // Harvest since. Changed (stale) files are left out of the zip.
-    const missing = (await rows<{ id: number }>(db, RECEIPTS_TO_DOWNLOAD_SQL)).map((m) => m.id);
+    const missing = await missingReceipts(db);
     const missingSet = new Set(missing);
 
-    // Receipt contents are read one at a time: they can be large.
+    // Only files for expenses that currently have a receipt in Harvest: a
+    // receipt Harvest removed, or a row whose expense is gone, is not exported.
+    // Contents are read one at a time below: they can be large.
     const stored = await rows<{
       expense_id: number;
       file_name: string;
@@ -187,7 +197,11 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
       sha256: string;
     }>(
       db,
-      "SELECT expense_id, file_name, content_type, sha256 FROM expense_receipts ORDER BY expense_id",
+      `SELECT r.expense_id, r.file_name, r.content_type, r.sha256
+         FROM expense_receipts r
+         JOIN expenses e ON e.id = r.expense_id
+        WHERE ${HAS_RECEIPT}
+        ORDER BY r.expense_id`,
     );
     const receipts: Manifest["receipts"] = [];
     for (const r of stored) {

@@ -3,7 +3,7 @@ import { rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { closePool } from "../lib/db.js";
-import { writeBundle } from "./bundle.js";
+import { missingReceipts, writeBundle } from "./bundle.js";
 
 const program = new Command();
 
@@ -25,36 +25,47 @@ const out = resolve(opts.out);
 const tmp = `${out}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
 let exitCode = 0;
 
+const describeMissing = (missing: number[]) =>
+  `${missing.length} expense receipt(s) not downloaded, or changed in Harvest since (expense ids): ${missing.join(", ")}`;
+
+function refuse(missing: number[]) {
+  console.error(`✗ ${describeMissing(missing)}`);
+  console.error("  Download them first, then export again:");
+  console.error("  run: npm run fetch -- --resource expense_receipts");
+  console.error("  (or pass --allow-missing-receipts to export without them)\n");
+  exitCode = 1;
+}
+
 try {
-  console.log(`Exporting to ${out} ...\n`);
-  const manifest = await writeBundle(tmp);
+  // Refuse before writing anything, rather than after a full export.
+  const missingUpFront = opts.allowMissingReceipts ? [] : await missingReceipts();
+  if (missingUpFront.length > 0) {
+    refuse(missingUpFront);
+  } else {
+    console.log(`Exporting to ${out} ...\n`);
+    const manifest = await writeBundle(tmp);
 
-  const width = Math.max(...Object.keys(manifest.tables).map((t) => t.length));
-  for (const [table, count] of Object.entries(manifest.tables)) {
-    console.log(`  ${table.padEnd(width)}  ${count}`);
-  }
-  const n = manifest.receipts.length;
-  console.log(`\n  ${n} receipt file${n === 1 ? "" : "s"}\n`);
-
-  const missing = manifest.missing_receipts;
-  if (missing.length > 0) {
-    const list = `${missing.length} expense receipt(s) not downloaded, or changed in Harvest since (expense ids): ${missing.join(", ")}`;
-    if (opts.allowMissingReceipts) {
-      console.warn(`⚠ ${list}`);
-      console.warn("  Writing the bundle anyway (--allow-missing-receipts).\n");
-    } else {
-      console.error(`✗ ${list}`);
-      console.error("  Download them first, then export again:");
-      console.error("  run: npm run fetch -- --resource expense_receipts");
-      console.error("  (or pass --allow-missing-receipts to export without them)\n");
-      await rm(tmp, { force: true });
-      exitCode = 1;
+    const width = Math.max(...Object.keys(manifest.tables).map((t) => t.length));
+    for (const [table, count] of Object.entries(manifest.tables)) {
+      console.log(`  ${table.padEnd(width)}  ${count}`);
     }
-  }
+    const n = manifest.receipts.length;
+    console.log(`\n  ${n} receipt file${n === 1 ? "" : "s"}\n`);
 
-  if (exitCode === 0) {
-    await rename(tmp, out);
-    console.log(`✓ Wrote ${out}`);
+    // Checked again from the export's own snapshot: a fetch may have run since.
+    const missing = manifest.missing_receipts;
+    if (missing.length > 0 && opts.allowMissingReceipts) {
+      console.warn(`⚠ ${describeMissing(missing)}`);
+      console.warn("  Writing the bundle anyway (--allow-missing-receipts).\n");
+    } else if (missing.length > 0) {
+      await rm(tmp, { force: true });
+      refuse(missing);
+    }
+
+    if (exitCode === 0) {
+      await rename(tmp, out);
+      console.log(`✓ Wrote ${out}`);
+    }
   }
 } catch (err) {
   await rm(tmp, { force: true });

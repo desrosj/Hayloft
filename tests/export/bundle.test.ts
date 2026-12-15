@@ -1,6 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yauzl from "yauzl";
@@ -201,6 +209,27 @@ describe("writeBundle", () => {
     ]);
   });
 
+  it("leaves out receipts Harvest removed and receipts of unknown expenses", async () => {
+    await seedFull();
+    await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [{ ...fixture.withReceipt, id: 1006 }]);
+    await storeReceipt(1006, BYTES);
+    // Harvest no longer has a receipt on 1006; 1007 is not an expense at all.
+    await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
+      { ...fixture.withReceipt, id: 1006, receipt: null },
+    ]);
+    await storeReceipt(1007, BYTES);
+    const out = join(dir, "export.zip");
+
+    const manifest = await writeBundle(out);
+    const names = [...(await readZip(out)).keys()];
+
+    expect(manifest.receipts.map((r) => r.expense_id)).toEqual([WITH_RECEIPT]);
+    expect(manifest.missing_receipts).toEqual([]);
+    expect(names.filter((n) => n.startsWith("receipts/"))).toEqual([
+      `receipts/${WITH_RECEIPT}/stock.pdf`,
+    ]);
+  });
+
   it("writes empty jsonl files for empty tables", async () => {
     const out = join(dir, "export.zip");
 
@@ -329,6 +358,41 @@ describe("npm run export", () => {
     expect(run.stderr).toContain("run: npm run fetch -- --resource expense_receipts");
     expect(readFileSync(out, "utf8")).toBe("previous export");
     expect(readdirSync(dir)).toEqual(["export.zip"]);
+  });
+
+  it("refuses missing receipts before writing anything", async () => {
+    await seedFull();
+    await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
+      { ...fixture.withReceipt, id: MISSING_RECEIPT },
+    ]);
+    const out = join(dir, "export.zip");
+    const created: string[] = [];
+    const watcher = watch(dir, (_event, name) => {
+      if (name) created.push(String(name));
+    });
+
+    const run = await new Promise<{ status: number | null; stdout: string; stderr: string }>(
+      (done) => {
+        const child = spawn(process.execPath, ["--import", "tsx", "src/export/cli.ts", "--out", out], {
+          env: process.env,
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => (stdout += d));
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("close", (status) => done({ status, stdout, stderr }));
+      },
+    );
+    // Let any queued watch events arrive before checking.
+    await new Promise((r) => setTimeout(r, 100));
+    watcher.close();
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(String(MISSING_RECEIPT));
+    expect(run.stderr).toContain("run: npm run fetch -- --resource expense_receipts");
+    expect(run.stdout).not.toMatch(/time_entries/);
+    expect(created).toEqual([]);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("writes the bundle anyway with --allow-missing-receipts", async () => {

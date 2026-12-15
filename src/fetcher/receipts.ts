@@ -150,7 +150,8 @@ function fallbackFileName(expenseId: number, name: string | null | undefined): s
   return name ?? `receipt-${expenseId}`;
 }
 
-const HAS_RECEIPT = `e.receipt IS NOT NULL AND jsonb_typeof(e.receipt) = 'object'`;
+/** Expense `e` currently has a receipt in Harvest. */
+export const HAS_RECEIPT = `e.receipt IS NOT NULL AND jsonb_typeof(e.receipt) = 'object'`;
 
 /**
  * Expenses whose receipt is missing from expense_receipts, or whose Harvest
