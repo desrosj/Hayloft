@@ -50,10 +50,22 @@ type Attempt =
 
 const isHtml = (type: string | null | undefined) => /^\s*text\/html\b/i.test(type ?? "");
 
+/** What Harvest's receipt metadata says the file should look like. */
+interface Expected {
+  contentType: string | null | undefined;
+  /** byte length, when Harvest gives one */
+  size: number | null;
+}
+
+const expectedOf = (meta: ReceiptMeta): Expected => ({
+  contentType: meta.content_type,
+  size: typeof meta.file_size === "number" ? meta.file_size : null,
+});
+
 async function get(
   url: string,
   headers: Record<string, string>,
-  expectedType: string | null | undefined,
+  expected: Expected,
 ): Promise<Attempt> {
   try {
     const res = await fetch(url, { method: "GET", headers });
@@ -63,15 +75,21 @@ async function get(
     }
     // An HTML page where the receipt is not HTML is a sign-in page reached via
     // redirect: treat it as "needs auth" rather than storing it as the receipt.
-    if (isHtml(res.headers.get("content-type")) && !isHtml(expectedType)) {
+    if (isHtml(res.headers.get("content-type")) && !isHtml(expected.contentType)) {
       await res.body?.cancel().catch(() => {});
       return { ok: false, status: 401, error: "HTML page instead of the receipt (sign-in?)" };
     }
-    return {
-      ok: true,
-      bytes: Buffer.from(await res.arrayBuffer()),
-      contentType: res.headers.get("content-type"),
-    };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    // A truncated or substituted file is a failed attempt, handled like an
+    // auth/stale failure so the retry chain continues.
+    if (expected.size !== null && bytes.length !== expected.size) {
+      return {
+        ok: false,
+        status: 401,
+        error: `size mismatch: Harvest says ${expected.size} bytes, got ${bytes.length}`,
+      };
+    }
+    return { ok: true, bytes, contentType: res.headers.get("content-type") };
   } catch (err) {
     return { ok: false, status: null, error: (err as Error).message ?? String(err) };
   }
@@ -79,22 +97,22 @@ async function get(
 
 /**
  * GET the file without auth; on 401/403/404 retry once with Harvest auth
- * headers (Harvest hosts only). Returns the last attempt plus a trail of what
- * was tried, for error messages.
+ * headers (Harvest hosts only). Returns the last attempt; appends what failed
+ * to `trail`, for error messages.
  */
 async function fetchFile(
   url: string,
-  expectedType: string | null | undefined,
-): Promise<{ attempt: Attempt; trail: string[] }> {
-  const trail: string[] = [];
-  let attempt = await get(url, {}, expectedType);
-  if (attempt.ok) return { attempt, trail };
+  expected: Expected,
+  trail: string[],
+): Promise<Attempt> {
+  let attempt = await get(url, {}, expected);
+  if (attempt.ok) return attempt;
   trail.push(`receipt URL: ${attempt.error}`);
   if (attempt.status !== null && STALE_OR_AUTH.has(attempt.status) && isHarvestHost(url)) {
-    attempt = await get(url, harvestAuthHeaders(), expectedType);
+    attempt = await get(url, harvestAuthHeaders(), expected);
     if (!attempt.ok) trail.push(`with Harvest auth: ${attempt.error}`);
   }
-  return { attempt, trail };
+  return attempt;
 }
 
 async function storeReceipt(
@@ -152,23 +170,23 @@ const WORK_LIST_SQL = `
   ORDER BY e.id
 `;
 
+/**
+ * Try to download and store one receipt. Returns true when stored; otherwise
+ * `trail` explains every failed step. May throw (storage, upsert, config):
+ * the caller records that together with the trail so far.
+ */
 async function downloadOne(
   expenseId: number,
   meta: ReceiptMeta,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const trail: string[] = [];
-
+  trail: string[],
+): Promise<boolean> {
   if (meta.url) {
-    const first = await fetchFile(meta.url, meta.content_type);
-    if (first.attempt.ok) {
-      await storeReceipt(expenseId, meta, first.attempt);
-      return { ok: true };
+    const first = await fetchFile(meta.url, expectedOf(meta), trail);
+    if (first.ok) {
+      await storeReceipt(expenseId, meta, first);
+      return true;
     }
-    trail.push(...first.trail);
-    const status = first.attempt.status;
-    if (status === null || !STALE_OR_AUTH.has(status)) {
-      return { ok: false, error: trail.join("; ") };
-    }
+    if (first.status === null || !STALE_OR_AUTH.has(first.status)) return false;
   } else {
     trail.push("no receipt URL stored");
   }
@@ -180,22 +198,21 @@ async function downloadOne(
     fresh = await harvestFetch<Record<string, unknown>>(`/expenses/${expenseId}`);
   } catch (err) {
     trail.push(`re-fetching expense: ${(err as Error).message ?? String(err)}`);
-    return { ok: false, error: trail.join("; ") };
+    return false;
   }
   await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [fresh]);
 
   const freshMeta = fresh.receipt as ReceiptMeta | null | undefined;
   if (!freshMeta || typeof freshMeta !== "object" || !freshMeta.url) {
     trail.push("re-fetched expense no longer has a receipt in Harvest");
-    return { ok: false, error: trail.join("; ") };
+    return false;
   }
-  const second = await fetchFile(freshMeta.url, freshMeta.content_type);
-  if (second.attempt.ok) {
-    await storeReceipt(expenseId, freshMeta, second.attempt);
-    return { ok: true };
-  }
-  trail.push(...second.trail.map((t) => `fresh ${t}`));
-  return { ok: false, error: trail.join("; ") };
+  const freshTrail: string[] = [];
+  const second = await fetchFile(freshMeta.url, expectedOf(freshMeta), freshTrail);
+  trail.push(...freshTrail.map((t) => `fresh ${t}`));
+  if (!second.ok) return false;
+  await storeReceipt(expenseId, freshMeta, second);
+  return true;
 }
 
 /**
@@ -219,12 +236,20 @@ export async function downloadReceipts(
   let done = 0;
   opts.onProgress?.(done, work.length);
   for (const { id, receipt } of work) {
-    const outcome = await downloadOne(id, receipt);
-    if (outcome.ok) {
+    const trail: string[] = [];
+    let stored = false;
+    try {
+      stored = await downloadOne(id, receipt, trail);
+    } catch (err) {
+      // Never let one receipt abort the run and lose the failures before it.
+      trail.push(`unexpected error: ${(err as Error).message ?? String(err)}`);
+    }
+    if (stored) {
       result.downloaded++;
     } else {
-      result.failed.push({ expenseId: id, error: outcome.error });
-      logger.warn({ expenseId: id, err: outcome.error }, "receipt download failed");
+      const error = trail.join("; ") || "unknown failure";
+      result.failed.push({ expenseId: id, error });
+      logger.warn({ expenseId: id, err: error }, "receipt download failed");
     }
     done++;
     opts.onProgress?.(done, work.length);

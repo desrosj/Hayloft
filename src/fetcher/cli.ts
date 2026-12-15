@@ -23,6 +23,7 @@ program
   .option("--dry-run", "Show what would be fetched, write nothing")
   .option("--list", "List known resources and exit")
   .option("--reset-resource <name>", "TRUNCATE one table before refetching")
+  .option("--force", "Required with --reset-resource expense_receipts")
   .option("--no-search-index", "Skip rebuilding the FTS search index at the end")
   .parse(process.argv);
 
@@ -37,6 +38,7 @@ const opts = program.opts<{
   dryRun?: boolean;
   list?: boolean;
   resetResource?: string;
+  force?: boolean;
   searchIndex: boolean;
 }>();
 
@@ -48,6 +50,16 @@ if (opts.list) {
   }
   console.log();
   process.exit(0);
+}
+
+// Stored receipt files may no longer exist in Harvest (e.g. after cancelling),
+// so wiping them needs an explicit --force.
+if (opts.resetResource === "expense_receipts" && !opts.force) {
+  console.error(
+    "Refusing to wipe expense_receipts: stored receipt files may be irrecoverable " +
+      "(Harvest may no longer have them). Re-run with --force if you are sure.",
+  );
+  process.exit(1);
 }
 
 await migrate();

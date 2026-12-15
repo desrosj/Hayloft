@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, exec, qOne } from "../../src/lib/db.js";
@@ -12,7 +13,8 @@ const EXPENSE_ID = fixture.withReceipt.id;
 const URL_A = fixture.withReceipt.receipt.url;
 const URL_B = "https://example.harvestapp.com/expenses/1001/receipt?fresh=1";
 const API_EXPENSE = `https://api.harvestapp.com/v2/expenses/${EXPENSE_ID}`;
-const BYTES = new TextEncoder().encode("%PDF-1.4 receipt bytes");
+// Must be fixture.withReceipt.receipt.file_size (1234) bytes: sizes are checked.
+const BYTES = Buffer.alloc(fixture.withReceipt.receipt.file_size, "%PDF-1.4 receipt bytes ");
 
 interface Call {
   url: string;
@@ -32,7 +34,7 @@ function stubFetch(handler: (url: string, authed: boolean) => Response) {
   return { mock, calls };
 }
 
-const file = () => new Response(BYTES, { status: 200 });
+const file = (bytes: Buffer = BYTES) => new Response(new Uint8Array(bytes), { status: 200 });
 const status = (code: number) => new Response("nope", { status: code });
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -101,9 +103,11 @@ describe("downloadReceipts", () => {
 
   it("re-downloads when Harvest's file_name or file_size changed", async () => {
     await seed(fixture.withReceipt);
-    const { mock } = stubFetch(() => file());
+    let size = BYTES.length;
+    const { mock } = stubFetch(() => file(Buffer.alloc(size, "x")));
     await downloadReceipts();
 
+    size = 2048;
     await exec(
       `UPDATE expenses SET receipt = jsonb_set(receipt, '{file_size}', '2048') WHERE id = ${EXPENSE_ID}`,
     );
@@ -202,6 +206,55 @@ describe("downloadReceipts", () => {
     ).toEqual({ n: 0 });
   });
 
+  it("fails a receipt whose byte length differs from Harvest's file_size", async () => {
+    await seed(fixture.withReceipt);
+    const fresh = { ...fixture.withReceipt, receipt: { ...fixture.withReceipt.receipt, url: URL_B } };
+    const short = Buffer.from("truncated");
+    const { calls } = stubFetch((url) => (url === API_EXPENSE ? json(fresh) : file(short)));
+
+    const res = await downloadReceipts();
+
+    expect(res.downloaded).toBe(0);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]!.error).toContain(`${BYTES.length}`);
+    expect(res.failed[0]!.error).toContain(`${short.length}`);
+    // The mismatch is a failed attempt: auth retry, then re-fetch + fresh URL.
+    expect(calls.filter((c) => c.url === URL_A)).toHaveLength(2);
+    expect(calls.filter((c) => c.url === API_EXPENSE)).toHaveLength(1);
+    expect(calls.filter((c) => c.url === URL_B).length).toBeGreaterThan(0);
+    expect(await qOne("SELECT count(*)::int AS n FROM expense_receipts")).toEqual({ n: 0 });
+  });
+
+  it("records an unexpected error for one receipt and still downloads the next", async () => {
+    const other = {
+      ...fixture.withReceipt,
+      id: 1003,
+      receipt: { ...fixture.withReceipt.receipt, url: `${URL_A}?id=1003` },
+    };
+    await seed(fixture.withReceipt, other);
+    // Simulate storage blowing up for expense 1001 only.
+    await exec(`
+      CREATE FUNCTION fail_1001() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.expense_id = ${EXPENSE_ID} THEN RAISE EXCEPTION 'simulated storage failure'; END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER fail_1001 BEFORE INSERT OR UPDATE ON expense_receipts
+        FOR EACH ROW EXECUTE FUNCTION fail_1001();
+    `);
+    stubFetch(() => file());
+
+    const res = await downloadReceipts();
+
+    expect(res.downloaded).toBe(1);
+    expect(res.failed).toEqual([
+      { expenseId: EXPENSE_ID, error: expect.stringContaining("simulated storage failure") },
+    ]);
+    expect(
+      await qOne("SELECT expense_id FROM expense_receipts"),
+    ).toEqual({ expense_id: 1003 });
+  });
+
   it("never sends Harvest credentials to a non-Harvest receipt host", async () => {
     const foreign = "https://receipts.example.com/1001.pdf";
     await seed({
@@ -258,5 +311,25 @@ describe("expense_receipts resource", () => {
       "SELECT last_error FROM sync_state WHERE resource = 'expense_receipts'",
     );
     expect(state!.last_error).toBeNull();
+  });
+});
+
+describe("fetch CLI --reset-resource expense_receipts", () => {
+  it("refuses without --force and keeps stored receipts", async () => {
+    await seed(fixture.withReceipt);
+    stubFetch(() => file());
+    await downloadReceipts();
+
+    const run = spawnSync(
+      process.execPath,
+      // --dry-run: if the guard ever regresses, nothing beyond the reset runs.
+      ["--import", "tsx", "src/fetcher/cli.ts", "--reset-resource", "expense_receipts", "--dry-run"],
+      { encoding: "utf8", env: process.env, timeout: 60_000 },
+    );
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/irrecoverable/i);
+    expect(run.stderr).toContain("--force");
+    expect(await qOne("SELECT count(*)::int AS n FROM expense_receipts")).toEqual({ n: 1 });
   });
 });
