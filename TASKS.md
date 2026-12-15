@@ -17,6 +17,7 @@
 - [ ] Expenses list/detail pages in the web UI #feature ^bl-expenses-ui
 - [ ] CSV export per list view #feature ^bl-csv
 - [ ] Incremental sync mode docs/polish (`--mode=sync`) #feature ^bl-sync
+- [ ] Reconcile records deleted in Harvest during sync #quality ^bl-deletions
 - [ ] Optional: rotate Harvest PAT + Railway DB password (never committed; cheap insurance) #ops ^bl-rotate
 
 ## Done

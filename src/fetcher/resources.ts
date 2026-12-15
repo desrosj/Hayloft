@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { ResourceDef } from "./types.js";
-import { upsertBatch } from "./upsert.js";
+import { pruneChildren, upsertBatch } from "./upsert.js";
 
 async function upsertChildren(
   executor: pg.PoolClient | pg.Pool,
@@ -18,7 +18,11 @@ async function upsertChildren(
     table,
   };
   // Use the same client/pool we were given so this stays inside any open tx.
-  await upsertBatch(def, rows, "release" in executor ? (executor as pg.PoolClient) : undefined);
+  const client = "release" in executor ? (executor as pg.PoolClient) : undefined;
+  await upsertBatch(def, rows, client);
+  // The parent embeds its full child list: children not in it were removed
+  // in Harvest.
+  await pruneChildren(table, parentField, parentId, items, client);
 }
 
 export const RESOURCES: ResourceDef[] = [

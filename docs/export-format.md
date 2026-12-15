@@ -121,6 +121,22 @@ Not exported: Hayloft's own bookkeeping (`sync_state`, `fetch_runs`,
 `search_index`), `user_teammates`, and `expense_receipts`, whose files are in
 `receipts/` instead.
 
+### Deleted records
+
+An invoice's or estimate's embedded `line_items` (in `data/invoices.jsonl` and
+`data/estimates.jsonl`) are authoritative: they are Harvest's list as of that
+parent's last fetch. The child tables follow Harvest too: each time a
+parent's line items, payments or messages are fetched again, the ones Harvest
+no longer lists are removed from `invoice_line_items`, `estimate_line_items`,
+`invoice_payments`, `invoice_messages` and `estimate_messages`.
+
+Hayloft never deletes top-level records (time entries, expenses, invoices,
+clients and so on) that were deleted in Harvest. An archive that has been
+fetched into over time can still hold them, with their child rows, and exports
+them like any other row. For a migration export that matches Harvest exactly,
+run the final `npm run fetch` into a fresh, empty database while the Harvest
+account is still active, and export from that database.
+
 ## receipts/
 
 `receipts/<expense_id>/<safe name>` holds the receipt file of one expense,

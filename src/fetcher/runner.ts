@@ -3,7 +3,7 @@ import { getPool, q, qOne } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import type { FetchMode, ResourceDef } from "./types.js";
 import { RESOURCES_BY_NAME } from "./resources.js";
-import { upsertBatch } from "./upsert.js";
+import { pruneChildren, upsertBatch } from "./upsert.js";
 import { downloadReceipts, type ReceiptResult } from "./receipts.js";
 
 interface RunResourceOpts {
@@ -249,18 +249,26 @@ async function runInvoiceChildren(
   for (const inv of invoices) {
     i++;
     const path = `/invoices/${inv.id}/${childTable === "invoice_payments" ? "payments" : "messages"}`;
+    const current: Record<string, unknown>[] = [];
+    let complete = true;
     for await (const { page } of paginate<Record<string, unknown>>(path)) {
       const items = (page as unknown as Record<string, unknown>)[envelopeKey] as Record<
         string,
         unknown
       >[];
-      if (!Array.isArray(items)) continue;
+      if (!Array.isArray(items)) {
+        complete = false;
+        continue;
+      }
       const rows = items.map((it) => ({ ...it, invoice_id: inv.id }));
       const def = RESOURCES_BY_NAME.get(childTable)!;
       const w = await upsertBatch({ ...def, table: childTable }, rows);
+      current.push(...items);
       seen += rows.length;
       written += w;
     }
+    // Every page arrived: children Harvest no longer lists were removed there.
+    if (complete) await pruneChildren(childTable, "invoice_id", inv.id, current);
     onProgress?.({
       page: i,
       totalPages: invoices.length,
@@ -281,6 +289,8 @@ async function runEstimateChildren(opts: RunResourceOpts) {
   let i = 0;
   for (const est of estimates) {
     i++;
+    const current: Record<string, unknown>[] = [];
+    let complete = true;
     for await (const { page } of paginate<Record<string, unknown>>(
       `/estimates/${est.id}/messages`,
     )) {
@@ -288,13 +298,19 @@ async function runEstimateChildren(opts: RunResourceOpts) {
         string,
         unknown
       >[];
-      if (!Array.isArray(items)) continue;
+      if (!Array.isArray(items)) {
+        complete = false;
+        continue;
+      }
       const rows = items.map((it) => ({ ...it, estimate_id: est.id }));
       const def = RESOURCES_BY_NAME.get("estimate_messages")!;
       const w = await upsertBatch({ ...def, table: "estimate_messages" }, rows);
+      current.push(...items);
       seen += rows.length;
       written += w;
     }
+    // Every page arrived: messages Harvest no longer lists were removed there.
+    if (complete) await pruneChildren("estimate_messages", "estimate_id", est.id, current);
     onProgress?.({
       page: i,
       totalPages: estimates.length,
