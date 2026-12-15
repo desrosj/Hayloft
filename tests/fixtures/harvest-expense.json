@@ -1,0 +1,49 @@
+{
+  "withReceipt": {
+    "id": 1001,
+    "notes": "Stock photo licence",
+    "total_cost": 49,
+    "units": 1,
+    "is_closed": true,
+    "is_locked": true,
+    "is_billed": true,
+    "locked_reason": "Expense is invoiced.",
+    "spent_date": "2024-03-14",
+    "created_at": "2024-03-14T10:00:00Z",
+    "updated_at": "2024-03-15T09:30:00Z",
+    "billable": true,
+    "receipt": {
+      "url": "https://example.harvestapp.com/expenses/1001/receipt",
+      "file_name": "stock.pdf",
+      "file_size": 1234,
+      "content_type": "application/pdf"
+    },
+    "user": { "id": 5, "name": "Ada Lovelace" },
+    "user_assignment": { "id": 21, "is_project_manager": false },
+    "project": { "id": 7, "name": "Website", "code": "WEB" },
+    "expense_category": { "id": 11, "name": "Stock", "unit_price": null, "unit_name": null },
+    "client": { "id": 3, "name": "Acme", "currency": "USD" },
+    "invoice": { "id": 42, "number": "1007" }
+  },
+  "withoutReceipt": {
+    "id": 1002,
+    "notes": "Mileage",
+    "total_cost": 12.5,
+    "units": 25,
+    "is_closed": false,
+    "is_locked": false,
+    "is_billed": false,
+    "locked_reason": null,
+    "spent_date": "2024-03-20",
+    "created_at": "2024-03-20T08:00:00Z",
+    "updated_at": "2024-03-20T08:00:00Z",
+    "billable": false,
+    "receipt": null,
+    "user": { "id": 5, "name": "Ada Lovelace" },
+    "user_assignment": { "id": 21, "is_project_manager": false },
+    "project": { "id": 7, "name": "Website", "code": "WEB" },
+    "expense_category": { "id": 12, "name": "Mileage", "unit_price": 0.5, "unit_name": "mile" },
+    "client": { "id": 3, "name": "Acme", "currency": "USD" },
+    "invoice": null
+  }
+}
