@@ -18,9 +18,23 @@ To exercise the fetcher you'll need a real Harvest account and a personal
 access token from https://id.getharvest.com/developers. A free trial account
 works fine.
 
+## Running tests
+
+Tests run against a real Postgres database whose name must end in `_test`
+(the test helper wipes it, and refuses any other name):
+
+```bash
+docker compose up -d
+docker compose exec postgres createdb -U hayloft hayloft_test
+npm test
+```
+
+`DATABASE_URL` defaults to `postgresql://hayloft:dev@localhost:5432/hayloft_test`
+when unset.
+
 ## Before you open a PR
 
-- `npm run typecheck` must pass.
+- `npm test` and `npm run typecheck` must pass.
 - `npm run build:css` must succeed.
 - Click through the pages you touched with the demo data loaded.
 - Keep PRs focused — one change per PR.
