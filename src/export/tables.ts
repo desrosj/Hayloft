@@ -7,7 +7,12 @@
  * user_teammates (derivable from users), expense_receipts (exported as files
  * under receipts/, not as rows).
  */
-export type ExportTable = { table: string; parentKey?: "invoice_id" | "estimate_id" };
+export type ExportTable = {
+  table: string;
+  parentKey?: "invoice_id" | "estimate_id";
+  /** The fetch resource (sync_state name) that fills this table, if not `table`. */
+  fetchedWith?: string;
+};
 
 export const EXPORT_TABLES: ExportTable[] = [
   { table: "company" },
@@ -23,12 +28,20 @@ export const EXPORT_TABLES: ExportTable[] = [
   { table: "expenses" },
   { table: "invoice_item_categories" },
   { table: "invoices" },
-  { table: "invoice_line_items", parentKey: "invoice_id" },
+  { table: "invoice_line_items", parentKey: "invoice_id", fetchedWith: "invoices" },
   { table: "invoice_payments", parentKey: "invoice_id" },
   { table: "invoice_messages", parentKey: "invoice_id" },
   { table: "estimate_item_categories" },
   { table: "estimates" },
-  { table: "estimate_line_items", parentKey: "estimate_id" },
+  { table: "estimate_line_items", parentKey: "estimate_id", fetchedWith: "estimates" },
   { table: "estimate_messages", parentKey: "estimate_id" },
   { table: "time_entries" },
 ];
+
+/**
+ * The fetch resources whose data is exported, in export order: the ones whose
+ * sync_state the export checks. Receipts have their own, finer check.
+ */
+export function exportResources(): string[] {
+  return [...new Set(EXPORT_TABLES.map((t) => t.fetchedWith ?? t.table))];
+}

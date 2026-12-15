@@ -16,8 +16,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closePool, exec, q } from "../../src/lib/db.js";
 import { RESOURCES_BY_NAME } from "../../src/fetcher/resources.js";
 import { upsertBatch } from "../../src/fetcher/upsert.js";
-import { EXPORT_TABLES } from "../../src/export/tables.js";
-import { type Manifest, exportRows, receiptPath, writeBundle } from "../../src/export/bundle.js";
+import { EXPORT_TABLES, exportResources } from "../../src/export/tables.js";
+import {
+  type Manifest,
+  exportRows,
+  fetchStatus,
+  incompleteFetches,
+  receiptPath,
+  writeBundle,
+} from "../../src/export/bundle.js";
 import { resetDb } from "../helpers/db.js";
 import fixture from "../fixtures/harvest-expense.json" with { type: "json" };
 
@@ -76,6 +83,17 @@ async function seedFull() {
     INSERT INTO estimate_messages (id, estimate_id, raw_json)
       VALUES (701, 77, '{"id": 701, "subject": "Estimate #77"}');
   `);
+}
+
+/** sync_state as after a successful full `npm run fetch` of every exported resource. */
+async function markFetched() {
+  for (const resource of exportResources()) {
+    await q(
+      `INSERT INTO sync_state (resource, last_synced_at, last_full_sync_at)
+       VALUES (@resource, now(), now())`,
+      { resource },
+    );
+  }
 }
 
 let dir: string;
@@ -321,6 +339,38 @@ describe("receiptPath", () => {
   });
 });
 
+describe("fetch status", () => {
+  it("covers every exported resource; line items come with their parent", () => {
+    expect(exportResources()).toEqual(
+      EXPORT_TABLES.map((t) => t.table).filter((t) => !t.endsWith("_line_items")),
+    );
+  });
+
+  it("reports resources whose last fetch failed or that were never fully fetched", async () => {
+    await markFetched();
+    await exec(`
+      UPDATE sync_state SET last_error = 'Harvest 403 at /invoices/42/payments'
+        WHERE resource = 'invoice_payments';
+      UPDATE sync_state SET last_full_sync_at = NULL WHERE resource = 'expenses';
+      DELETE FROM sync_state WHERE resource = 'time_entries';
+    `);
+
+    const status = await fetchStatus();
+
+    expect(status.map((s) => s.resource)).toEqual(exportResources());
+    expect(incompleteFetches(status)).toEqual([
+      { resource: "expenses", reason: "never fully fetched" },
+      { resource: "invoice_payments", reason: "last fetch failed: Harvest 403 at /invoices/42/payments" },
+      { resource: "time_entries", reason: "never fetched" },
+    ]);
+  });
+
+  it("finds nothing incomplete after a full fetch of everything", async () => {
+    await markFetched();
+    expect(incompleteFetches(await fetchStatus())).toEqual([]);
+  });
+});
+
 describe("npm run export", () => {
   const runCli = (...args: string[]) =>
     spawnSync(process.execPath, ["--import", "tsx", "src/export/cli.ts", ...args], {
@@ -331,6 +381,7 @@ describe("npm run export", () => {
 
   it("writes the bundle and prints table and receipt counts", async () => {
     await seedFull();
+    await markFetched();
     const out = join(dir, "export.zip");
 
     const run = runCli("--out", out);
@@ -343,8 +394,90 @@ describe("npm run export", () => {
     expect(manifestOf(await readZip(out)).tables.time_entries).toBe(2500);
   });
 
+  it("prints the fetch status of every exported resource", async () => {
+    await seedFull();
+    await markFetched();
+
+    const run = runCli("--out", join(dir, "export.zip"));
+
+    expect(run.status, run.stderr).toBe(0);
+    for (const resource of exportResources()) {
+      expect(run.stdout).toMatch(new RegExp(`^\\s+${resource}\\s+fully fetched \\d{4}-`, "m"));
+    }
+  });
+
+  it("refuses before writing anything while a fetch failed or never completed", async () => {
+    await seedFull();
+    await markFetched();
+    await exec(`
+      UPDATE sync_state SET last_error = 'Harvest 403 at /invoices/42/payments'
+        WHERE resource = 'invoice_payments';
+      DELETE FROM sync_state WHERE resource = 'estimates';
+    `);
+    const out = join(dir, "export.zip");
+    writeFileSync(out, "previous export");
+
+    const run = runCli("--out", out);
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/invoice_payments\s+last fetch failed: Harvest 403/);
+    expect(run.stdout).toMatch(/estimates\s+never fetched/);
+    expect(run.stderr).toContain("2 resource(s) not completely fetched");
+    expect(run.stderr).toContain("run: npm run fetch -- --resource invoice_payments,estimates");
+    expect(run.stderr).toContain("--allow-incomplete-fetch");
+    expect(run.stdout).not.toMatch(/Exporting to/);
+    expect(readFileSync(out, "utf8")).toBe("previous export");
+    expect(readdirSync(dir)).toEqual(["export.zip"]);
+  });
+
+  it("refuses a database that was never fetched", async () => {
+    await seedFull();
+
+    const run = runCli("--out", join(dir, "export.zip"));
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`${exportResources().length} resource(s) not completely fetched`);
+    expect(run.stderr).toMatch(/run: npm run fetch$/m);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("writes the bundle anyway with --allow-incomplete-fetch", async () => {
+    await seedFull();
+    await markFetched();
+    await exec("UPDATE sync_state SET last_error = 'Harvest 500' WHERE resource = 'time_entries'");
+    const out = join(dir, "export.zip");
+
+    const run = runCli("--out", out, "--allow-incomplete-fetch");
+
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toMatch(/1 resource\(s\) not completely fetched.*time_entries/);
+    expect(run.stderr).toContain("--allow-incomplete-fetch");
+    expect(manifestOf(await readZip(out)).tables.time_entries).toBe(2500);
+    expect(readdirSync(dir)).toEqual(["export.zip"]);
+  });
+
+  it("names both problems when receipts are missing and a fetch failed", async () => {
+    await seedFull();
+    await markFetched();
+    await exec("UPDATE sync_state SET last_error = 'Harvest 500' WHERE resource = 'clients'");
+    await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
+      { ...fixture.withReceipt, id: MISSING_RECEIPT },
+    ]);
+
+    const run = runCli("--out", join(dir, "export.zip"), "--allow-incomplete-fetch");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(String(MISSING_RECEIPT));
+
+    const both = runCli("--out", join(dir, "export.zip"));
+    expect(both.status).toBe(1);
+    expect(both.stderr).toContain("run: npm run fetch -- --resource clients");
+    expect(both.stderr).toContain("run: npm run fetch -- --resource expense_receipts");
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it("refuses when receipts are missing and leaves --out untouched", async () => {
     await seedFull();
+    await markFetched();
     await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
       { ...fixture.withReceipt, id: MISSING_RECEIPT },
     ]);
@@ -362,6 +495,7 @@ describe("npm run export", () => {
 
   it("refuses missing receipts before writing anything", async () => {
     await seedFull();
+    await markFetched();
     await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
       { ...fixture.withReceipt, id: MISSING_RECEIPT },
     ]);
@@ -390,13 +524,14 @@ describe("npm run export", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(String(MISSING_RECEIPT));
     expect(run.stderr).toContain("run: npm run fetch -- --resource expense_receipts");
-    expect(run.stdout).not.toMatch(/time_entries/);
+    expect(run.stdout).not.toMatch(/Exporting to/);
     expect(created).toEqual([]);
     expect(readdirSync(dir)).toEqual([]);
   });
 
   it("writes the bundle anyway with --allow-missing-receipts", async () => {
     await seedFull();
+    await markFetched();
     await upsertBatch(RESOURCES_BY_NAME.get("expenses")!, [
       { ...fixture.withReceipt, id: MISSING_RECEIPT },
     ]);
@@ -412,6 +547,7 @@ describe("npm run export", () => {
 
   it("fails without leaving a file when the export breaks mid-write", async () => {
     await seedFull();
+    await markFetched();
     await exec("INSERT INTO clients (id, name) VALUES (9, 'No raw json')");
     const out = join(dir, "export.zip");
 

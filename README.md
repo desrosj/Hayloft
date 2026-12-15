@@ -81,14 +81,28 @@ npm run fetch                              # pull everything, including receipts
 npm run export -- --out hayloft-export.zip
 ```
 
-Receipts are downloaded from Harvest into your database and vanish with the
-account, so the export refuses to run (exit 1) and lists the expenses whose
-receipt is not downloaded yet, or changed in Harvest since. Run
-`npm run fetch -- --resource expense_receipts` and export again.
-`--allow-missing-receipts` writes the bundle anyway, with a warning.
+Before writing anything the export checks that the archive is complete, and
+refuses (exit 1) when it is not:
 
-**Keep your Harvest account active until `npm run export` runs clean** (no
-missing receipts) and you have a copy of the zip somewhere safe.
+- It prints the fetch status of every exported resource and refuses while any
+  of them was never fully fetched, or its last fetch failed or was skipped
+  (for example because Harvest answered 403/404/422). It names the
+  `npm run fetch -- --resource …` command to retry them;
+  `--allow-incomplete-fetch` writes the bundle anyway, with a warning.
+- Receipts are downloaded from Harvest into your database and vanish with the
+  account, so it lists the expenses whose receipt is not downloaded yet, or
+  changed in Harvest since. Run `npm run fetch -- --resource expense_receipts`
+  and export again; `--allow-missing-receipts` writes the bundle anyway, with
+  a warning.
+
+These checks cannot see records deleted in Harvest after they were archived:
+Hayloft keeps those. For the export you migrate from, run the final
+`npm run fetch` into a fresh, empty database and export from that one (see
+[docs/export-format.md](./docs/export-format.md#deleted-records)).
+
+**Keep your Harvest account active until `npm run export` succeeds without
+`--allow-incomplete-fetch` or `--allow-missing-receipts`**, and you have a
+copy of the zip somewhere safe.
 
 ## Deploying
 

@@ -8,7 +8,7 @@ import type pg from "pg";
 import yazl from "yazl";
 import { HAS_RECEIPT, RECEIPTS_TO_DOWNLOAD_SQL } from "../fetcher/receipts.js";
 import { named, q, withTx } from "../lib/db.js";
-import { EXPORT_TABLES } from "./tables.js";
+import { EXPORT_TABLES, exportResources } from "./tables.js";
 
 /**
  * The migration export: one zip holding every exported table as JSON Lines
@@ -125,6 +125,55 @@ function hayloftVersion(): string {
  */
 export async function missingReceipts(db?: pg.PoolClient): Promise<number[]> {
   return (await rows<{ id: number }>(db, RECEIPTS_TO_DOWNLOAD_SQL)).map((m) => m.id);
+}
+
+/** What sync_state says about the last fetch of one exported resource. */
+export type FetchStatus = {
+  resource: string;
+  /** false when the resource has no sync_state row: never fetched. */
+  recorded: boolean;
+  last_full_sync_at: Date | null;
+  last_error: string | null;
+};
+
+/**
+ * The fetch status of every exported resource (see exportResources), in
+ * export order. Pass `db` to read inside a transaction.
+ */
+export async function fetchStatus(db?: pg.PoolClient): Promise<FetchStatus[]> {
+  const names = exportResources();
+  const found = await rows<Omit<FetchStatus, "recorded">>(
+    db,
+    `SELECT resource, last_full_sync_at, last_error FROM sync_state
+      WHERE resource = ANY(@names::text[])`,
+    { names },
+  );
+  const byName = new Map(found.map((r) => [r.resource, r]));
+  return names.map((resource) => {
+    const r = byName.get(resource);
+    return r
+      ? { ...r, recorded: true }
+      : { resource, recorded: false, last_full_sync_at: null, last_error: null };
+  });
+}
+
+/**
+ * Resources whose data may be incomplete: never fetched, never fully fetched
+ * (only limited or partial runs), or whose last fetch failed or was skipped.
+ */
+export function incompleteFetches(status: FetchStatus[]): { resource: string; reason: string }[] {
+  const out: { resource: string; reason: string }[] = [];
+  for (const s of status) {
+    const reason = !s.recorded
+      ? "never fetched"
+      : s.last_error
+        ? `last fetch failed: ${s.last_error}`
+        : !s.last_full_sync_at
+          ? "never fully fetched"
+          : null;
+    if (reason) out.push({ resource: s.resource, reason });
+  }
+  return out;
 }
 
 /** JSONL text for one table, in chunks of about CHUNK_CHARS. */
@@ -265,14 +314,25 @@ async function writeZip(path: string, db: pg.PoolClient): Promise<Manifest> {
  * deciding whether that is acceptable is the caller's job.
  */
 export async function writeBundle(outPath: string): Promise<Manifest> {
+  return (await exportBundle(outPath)).manifest;
+}
+
+/**
+ * writeBundle, also returning the fetch status of every exported resource as
+ * of the exported snapshot (not part of the manifest).
+ */
+export async function exportBundle(
+  outPath: string,
+): Promise<{ manifest: Manifest; fetchStatus: FetchStatus[] }> {
   const partial = `${outPath}.partial-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    const manifest = await withTx(async (db) => {
+    const result = await withTx(async (db) => {
       await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
-      return writeZip(partial, db);
+      const status = await fetchStatus(db);
+      return { manifest: await writeZip(partial, db), fetchStatus: status };
     });
     await rename(partial, outPath);
-    return manifest;
+    return result;
   } catch (err) {
     await rm(partial, { force: true });
     throw err;

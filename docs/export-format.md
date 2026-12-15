@@ -8,16 +8,28 @@ is the contract between Hayloft and any importer.
 npm run export -- --out hayloft-export.zip
 ```
 
-The command prints the row count of every table and the number of receipt
-files. It refuses to write the bundle (exit 1) while any expense has a receipt
-in Harvest that was never downloaded, or that changed in Harvest (different
-file name or size) since it was downloaded: it lists those expense ids and the
-command to fetch them (`npm run fetch -- --resource expense_receipts`). It
-checks this before writing anything, and again against the exported snapshot
-in case a fetch ran meanwhile. Pass
-`--allow-missing-receipts` to write the bundle anyway; the ids are then listed
-in the manifest. A failed or refused export never leaves a partial zip at
-`--out`.
+The command first prints the fetch status of every exported resource, as
+recorded by `npm run fetch` (`sync_state`), then the row count of every table
+and the number of receipt files. It refuses to write the bundle (exit 1):
+
+- while any exported resource has never completed a full fetch, or its last
+  fetch failed or was skipped (for example Harvest answered 403, 404 or 422).
+  It lists those resources and the command to fetch them again
+  (`npm run fetch -- --resource <names>`). Line items count as part of
+  `invoices` and `estimates`, which embed them; receipts are covered by the
+  next check instead. Pass `--allow-incomplete-fetch` to write the bundle
+  anyway, with a warning; the manifest does not record this.
+- while any expense has a receipt in Harvest that was never downloaded, or
+  that changed in Harvest (different file name or size) since it was
+  downloaded: it lists those expense ids and the command to fetch them
+  (`npm run fetch -- --resource expense_receipts`). Pass
+  `--allow-missing-receipts` to write the bundle anyway; the ids are then
+  listed in the manifest.
+
+Both checks run before writing anything, and again against the exported
+snapshot in case a fetch ran meanwhile. A failed or refused export never
+leaves a partial zip at `--out`. Neither check can see records deleted in
+Harvest after they were archived; see [Deleted records](#deleted-records).
 
 The bundle contains no Harvest credentials.
 

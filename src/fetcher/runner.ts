@@ -60,6 +60,23 @@ async function setLastSync(
   );
 }
 
+/**
+ * Records a failed fetch in sync_state.last_error (keeping the rest of the
+ * row), so the export can tell the resource is incomplete; then rethrows.
+ */
+async function recordingErrors<T>(def: ResourceDef, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    await q(
+      `INSERT INTO sync_state (resource, last_error) VALUES (@resource, @err)
+       ON CONFLICT (resource) DO UPDATE SET last_error = EXCLUDED.last_error`,
+      { resource: def.name, err: (err as Error).message ?? String(err) },
+    );
+    throw err;
+  }
+}
+
 export interface RunResourceResult {
   itemsSeen: number;
   itemsWritten: number;
@@ -70,11 +87,13 @@ export interface RunResourceResult {
 export async function runResource(opts: RunResourceOpts): Promise<RunResourceResult> {
   const { def, mode, limit, maxPages, startPage, since, onProgress } = opts;
 
-  if (def.name === "user_teammates") return runUserTeammates(opts);
-  if (def.name === "invoice_payments") return runInvoiceChildren(opts, "invoice_payments");
-  if (def.name === "invoice_messages") return runInvoiceChildren(opts, "invoice_messages");
-  if (def.name === "estimate_messages") return runEstimateChildren(opts);
-  if (def.name === "company") return runSingleton(opts);
+  if (def.name === "user_teammates") return recordingErrors(def, () => runUserTeammates(opts));
+  if (def.name === "invoice_payments")
+    return recordingErrors(def, () => runInvoiceChildren(opts, "invoice_payments"));
+  if (def.name === "invoice_messages")
+    return recordingErrors(def, () => runInvoiceChildren(opts, "invoice_messages"));
+  if (def.name === "estimate_messages") return recordingErrors(def, () => runEstimateChildren(opts));
+  if (def.name === "company") return recordingErrors(def, () => runSingleton(opts));
   if (def.name === "expense_receipts") return runReceipts(opts);
 
   const query: Record<string, string | number> = {};
