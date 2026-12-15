@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closePool, exec, getPool, named, q } from "../../src/lib/db.js";
+import { closePool, getPool, named, q } from "../../src/lib/db.js";
 import { missingReceipts } from "../../src/export/bundle.js";
 import { demoPdf, seedDemoExpenses } from "../../src/scripts/demo-expenses.js";
 import { resetDb } from "../helpers/db.js";
@@ -36,7 +36,6 @@ describe("seedDemoExpenses", () => {
     await resetDb();
   });
   afterAll(async () => {
-    await exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
     await closePool();
   });
 
