@@ -18,10 +18,12 @@ amount, issue date, state), their total, and the distinct key paths in
 actually sends about retainers, so you can tell whether more detail (deposits,
 balances) is available than the bare id.
 
-## Owner checklist
+## Checklist
 
 - [ ] (a) Check Harvest's API docs for a retainers endpoint
       (https://help.getharvest.com/api-v2).
-- [ ] (b) If one exists, fetching it becomes a follow-up task for whatever tool imports your export.
+- [ ] (b) If one exists, add a `retainers` resource to Hayloft (open an issue
+      or a pull request): only Hayloft fetches from Harvest, so the data has to
+      be archived here to reach your export.
 - [ ] (c) Otherwise, record each retainer's deposits from the Harvest UI for your
       import.

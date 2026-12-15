@@ -4,8 +4,9 @@
  * parent's id under `parentKey`.
  *
  * Not exported: sync_state, fetch_runs, search_index (Hayloft bookkeeping),
- * user_teammates (derivable from users), expense_receipts (exported as files
- * under receipts/, not as rows).
+ * user_teammates (fetched per user from /users/{id}/teammates; not part of
+ * the export format), expense_receipts (exported as files under receipts/,
+ * not as rows).
  */
 export type ExportTable = {
   table: string;

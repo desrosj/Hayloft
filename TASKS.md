@@ -18,6 +18,7 @@
 - [ ] CSV export per list view #feature ^bl-csv
 - [ ] Incremental sync mode docs/polish (`--mode=sync`) #feature ^bl-sync
 - [ ] Reconcile records deleted in Harvest during sync #quality ^bl-deletions
+- [ ] `--mode sync`: base `updated_since` on when the last successful fetch started; a failed fetch currently moves it forward #quality ^bl-sync-watermark
 - [ ] Optional: rotate Harvest PAT + Railway DB password (never committed; cheap insurance) #ops ^bl-rotate
 
 ## Done
