@@ -276,6 +276,19 @@ CREATE INDEX IF NOT EXISTS idx_expenses_project  ON expenses(project_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_client   ON expenses(client_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_invoice  ON expenses(invoice_id);
 
+-- Receipt files, downloaded from the URLs in expenses.receipt. Stored in
+-- Postgres (not on disk) because the host's disk may be ephemeral.
+-- file_name/file_size mirror expenses.receipt so a changed file is re-fetched.
+CREATE TABLE IF NOT EXISTS expense_receipts (
+  expense_id     BIGINT PRIMARY KEY,
+  file_name      TEXT NOT NULL,
+  content_type   TEXT,
+  file_size      BIGINT,
+  sha256         TEXT NOT NULL,
+  content        BYTEA NOT NULL,
+  downloaded_at  TIMESTAMPTZ NOT NULL
+);
+
 -- ─── Invoices ────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS invoice_item_categories (
   id              BIGINT PRIMARY KEY,

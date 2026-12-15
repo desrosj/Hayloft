@@ -75,11 +75,25 @@ export interface FetchOpts {
   signal?: AbortSignal;
 }
 
+/**
+ * Headers that authenticate a request as this Harvest account. Only send these
+ * to Harvest-owned hosts.
+ */
+export function harvestAuthHeaders(): Record<string, string> {
+  const env = loadEnv({ requireHarvest: true });
+  return {
+    Authorization: `Bearer ${env.HARVEST_ACCESS_TOKEN}`,
+    // requireHarvest above guarantees these are set
+    "Harvest-Account-Id": env.HARVEST_ACCOUNT_ID!,
+    "User-Agent": env.HARVEST_USER_AGENT,
+  };
+}
+
 export async function harvestFetch<T = unknown>(
   path: string,
   opts: FetchOpts = {},
 ): Promise<T> {
-  const env = loadEnv({ requireHarvest: true });
+  const authHeaders = harvestAuthHeaders();
   const url = new URL(BASE + path);
   if (opts.query) {
     for (const [k, v] of Object.entries(opts.query)) {
@@ -97,13 +111,7 @@ export async function harvestFetch<T = unknown>(
 
     const res = await fetch(url.toString(), {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${env.HARVEST_ACCESS_TOKEN}`,
-        // requireHarvest above guarantees these are set
-        "Harvest-Account-Id": env.HARVEST_ACCOUNT_ID!,
-        "User-Agent": env.HARVEST_USER_AGENT,
-        Accept: "application/json",
-      },
+      headers: { ...authHeaders, Accept: "application/json" },
       signal: opts.signal,
     });
 

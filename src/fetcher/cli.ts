@@ -155,6 +155,9 @@ if (opts.pages) console.log(`├─ Pages: ${opts.pages} pages per resource`);
 console.log(`└─ Run id: ${runId}\n`);
 
 const skipped: { name: string; reason: string }[] = [];
+// Receipts are lost for good once Harvest is cancelled, so failures here are
+// never treated as skippable: they are listed and fail the run (exit 1).
+const receiptFailures: { expenseId: number; error: string }[] = [];
 
 try {
   for (const def of toRun) {
@@ -183,7 +186,12 @@ try {
         },
       });
 
-      bar.update(bar.getTotal(), { status: `done · ${result.itemsWritten} written` });
+      receiptFailures.push(...(result.receiptFailures ?? []));
+      bar.update(bar.getTotal(), {
+        status: `done · ${result.itemsWritten} written${
+          result.receiptFailures?.length ? ` · ${result.receiptFailures.length} FAILED` : ""
+        }`,
+      });
       totalSeen += result.itemsSeen;
       totalWritten += result.itemsWritten;
     } catch (err) {
@@ -235,6 +243,18 @@ try {
     }
   } else {
     console.log();
+  }
+
+  if (receiptFailures.length > 0) {
+    console.error(
+      `✗ ${receiptFailures.length} expense receipt(s) could not be downloaded — they are NOT archived:`,
+    );
+    for (const f of receiptFailures) {
+      console.error(`  - expense ${f.expenseId}: ${f.error}`);
+    }
+    console.error("\nRe-run `npm run fetch -- -r expense_receipts` to retry them.\n");
+    await closePool();
+    process.exit(1);
   }
 } catch (err) {
   multibar.stop();

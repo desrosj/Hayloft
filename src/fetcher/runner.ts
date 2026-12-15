@@ -4,6 +4,7 @@ import { logger } from "../lib/logger.js";
 import type { FetchMode, ResourceDef } from "./types.js";
 import { RESOURCES_BY_NAME } from "./resources.js";
 import { upsertBatch } from "./upsert.js";
+import { downloadReceipts, type ReceiptResult } from "./receipts.js";
 
 interface RunResourceOpts {
   def: ResourceDef;
@@ -59,10 +60,14 @@ async function setLastSync(
   );
 }
 
-export async function runResource(opts: RunResourceOpts): Promise<{
+export interface RunResourceResult {
   itemsSeen: number;
   itemsWritten: number;
-}> {
+  /** expense_receipts only: receipts that could not be downloaded. */
+  receiptFailures?: ReceiptResult["failed"];
+}
+
+export async function runResource(opts: RunResourceOpts): Promise<RunResourceResult> {
   const { def, mode, limit, maxPages, startPage, since, onProgress } = opts;
 
   if (def.name === "user_teammates") return runUserTeammates(opts);
@@ -70,6 +75,7 @@ export async function runResource(opts: RunResourceOpts): Promise<{
   if (def.name === "invoice_messages") return runInvoiceChildren(opts, "invoice_messages");
   if (def.name === "estimate_messages") return runEstimateChildren(opts);
   if (def.name === "company") return runSingleton(opts);
+  if (def.name === "expense_receipts") return runReceipts(opts);
 
   const query: Record<string, string | number> = {};
   if (def.supportsUpdatedSince) {
@@ -144,6 +150,38 @@ async function runSingleton(opts: RunResourceOpts) {
   });
   await setLastSync(def.name, true, written);
   return { itemsSeen: 1, itemsWritten: written };
+}
+
+async function runReceipts(opts: RunResourceOpts): Promise<RunResourceResult> {
+  const { onProgress } = opts;
+  let res: ReceiptResult;
+  try {
+    res = await downloadReceipts({
+      onProgress: (done, total) =>
+        onProgress?.({
+          page: done,
+          totalPages: total,
+          itemsSeen: done,
+          itemsWritten: done,
+          totalEntries: total,
+        }),
+    });
+  } catch (err) {
+    await setLastSync("expense_receipts", false, 0, (err as Error).message);
+    throw err;
+  }
+  const failures = res.failed.length;
+  await setLastSync(
+    "expense_receipts",
+    true,
+    res.downloaded,
+    failures > 0 ? `${failures} receipt(s) failed to download` : undefined,
+  );
+  return {
+    itemsSeen: res.downloaded + res.skipped + failures,
+    itemsWritten: res.downloaded,
+    receiptFailures: res.failed,
+  };
 }
 
 async function runUserTeammates(opts: RunResourceOpts) {

@@ -124,6 +124,16 @@ export const RESOURCES: ResourceDef[] = [
     jsonFields: ["receipt"],
   },
   {
+    // Not an API listing: downloads the receipt file of each expense
+    // (see runReceipts in runner.ts).
+    name: "expense_receipts",
+    label: "Expense receipts",
+    path: "",
+    envelopeKey: "",
+    table: "expense_receipts",
+    dependsOn: ["expenses"],
+  },
+  {
     name: "invoice_item_categories",
     label: "Invoice item categories",
     path: "/invoice_item_categories",
