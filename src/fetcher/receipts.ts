@@ -24,6 +24,28 @@ interface ReceiptMeta {
   content_type?: string | null;
 }
 
+/** A busy receipt host (429/5xx) gets one retry, after at most this wait. */
+const MAX_RETRY_WAIT_MS = 30_000;
+/** The wait before that retry when the host sends no usable Retry-After. */
+const DEFAULT_RETRY_WAIT_MS = 1_000;
+/** Per request, including reading the body. */
+const REQUEST_TIMEOUT_MS = 60_000;
+
+/** How receipt GETs wait and time out; injectable so tests need not sleep. */
+interface Http {
+  sleep: (ms: number) => Promise<void>;
+  timeoutMs: number;
+}
+
+/** Milliseconds to wait for a Retry-After header (seconds or HTTP date), capped. */
+function retryWaitMs(retryAfter: string | null): number {
+  if (retryAfter === null || retryAfter.trim() === "") return DEFAULT_RETRY_WAIT_MS;
+  const seconds = Number(retryAfter);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+  if (!Number.isFinite(ms)) return DEFAULT_RETRY_WAIT_MS;
+  return Math.min(Math.max(ms, 0), MAX_RETRY_WAIT_MS);
+}
+
 /** Statuses that mean "this URL needs auth or has gone stale". */
 const STALE_OR_AUTH = new Set([401, 403, 404]);
 
@@ -66,9 +88,19 @@ async function get(
   url: string,
   headers: Record<string, string>,
   expected: Expected,
+  http: Http,
 ): Promise<Attempt> {
+  const request = () =>
+    fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(http.timeoutMs) });
   try {
-    const res = await fetch(url, { method: "GET", headers });
+    let res = await request();
+    if (res.status === 429 || res.status >= 500) {
+      const wait = retryWaitMs(res.headers.get("retry-after"));
+      await res.body?.cancel().catch(() => {});
+      logger.warn({ status: res.status, wait }, "receipt host busy; retrying once");
+      await http.sleep(wait);
+      res = await request();
+    }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
@@ -104,12 +136,13 @@ async function fetchFile(
   url: string,
   expected: Expected,
   trail: string[],
+  http: Http,
 ): Promise<Attempt> {
-  let attempt = await get(url, {}, expected);
+  let attempt = await get(url, {}, expected, http);
   if (attempt.ok) return attempt;
   trail.push(`receipt URL: ${attempt.error}`);
   if (attempt.status !== null && STALE_OR_AUTH.has(attempt.status) && isHarvestHost(url)) {
-    attempt = await get(url, harvestAuthHeaders(), expected);
+    attempt = await get(url, harvestAuthHeaders(), expected, http);
     if (!attempt.ok) trail.push(`with Harvest auth: ${attempt.error}`);
   }
   return attempt;
@@ -183,9 +216,10 @@ async function downloadOne(
   expenseId: number,
   meta: ReceiptMeta,
   trail: string[],
+  http: Http,
 ): Promise<boolean> {
   if (meta.url) {
-    const first = await fetchFile(meta.url, expectedOf(meta), trail);
+    const first = await fetchFile(meta.url, expectedOf(meta), trail, http);
     if (first.ok) {
       await storeReceipt(expenseId, meta, first);
       return true;
@@ -212,7 +246,7 @@ async function downloadOne(
     return false;
   }
   const freshTrail: string[] = [];
-  const second = await fetchFile(freshMeta.url, expectedOf(freshMeta), freshTrail);
+  const second = await fetchFile(freshMeta.url, expectedOf(freshMeta), freshTrail, http);
   trail.push(...freshTrail.map((t) => `fresh ${t}`));
   if (!second.ok) return false;
   await storeReceipt(expenseId, freshMeta, second);
@@ -225,8 +259,18 @@ async function downloadOne(
  * function does not throw for them.
  */
 export async function downloadReceipts(
-  opts: { onProgress?: (done: number, total: number) => void } = {},
+  opts: {
+    onProgress?: (done: number, total: number) => void;
+    /** Waits before retrying a busy host; tests pass one that does not sleep. */
+    sleep?: (ms: number) => Promise<void>;
+    /** Per-request timeout in ms (default 60 s). */
+    timeoutMs?: number;
+  } = {},
 ): Promise<ReceiptResult> {
+  const http: Http = {
+    sleep: opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  };
   const withReceipt =
     (await qScalar<number>(`SELECT count(*)::int FROM expenses e WHERE ${HAS_RECEIPT}`)) ?? 0;
   const work = await q<{ id: number; receipt: ReceiptMeta }>(RECEIPTS_TO_DOWNLOAD_SQL);
@@ -243,7 +287,7 @@ export async function downloadReceipts(
     const trail: string[] = [];
     let stored = false;
     try {
-      stored = await downloadOne(id, receipt, trail);
+      stored = await downloadOne(id, receipt, trail, http);
     } catch (err) {
       // Never let one receipt abort the run and lose the failures before it.
       trail.push(`unexpected error: ${(err as Error).message ?? String(err)}`);

@@ -276,6 +276,100 @@ describe("downloadReceipts", () => {
   });
 });
 
+describe("downloadReceipts on a busy or slow receipt host", () => {
+  /** Records the waits instead of sleeping, so these tests stay fast. */
+  const sleeps = () => {
+    const waits: number[] = [];
+    return { waits, sleep: async (ms: number) => void waits.push(ms) };
+  };
+  const busy = (code: number, retryAfter?: string) =>
+    new Response("busy", {
+      status: code,
+      headers: retryAfter === undefined ? {} : { "retry-after": retryAfter },
+    });
+
+  it("retries once after a 429, waiting as long as Retry-After asks", async () => {
+    await seed(fixture.withReceipt);
+    let n = 0;
+    const { calls } = stubFetch(() => (n++ === 0 ? busy(429, "3") : file()));
+    const { waits, sleep } = sleeps();
+
+    const res = await downloadReceipts({ sleep });
+
+    expect(res).toEqual({ downloaded: 1, skipped: 0, failed: [] });
+    expect(waits).toEqual([3000]);
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => !c.headers.has("authorization"))).toBe(true);
+  });
+
+  it("retries once after a 5xx, with a short default wait", async () => {
+    await seed(fixture.withReceipt);
+    let n = 0;
+    stubFetch(() => (n++ === 0 ? busy(503) : file()));
+    const { waits, sleep } = sleeps();
+
+    const res = await downloadReceipts({ sleep });
+
+    expect(res.downloaded).toBe(1);
+    expect(waits).toEqual([1000]);
+  });
+
+  it("caps the wait at 30 seconds and understands an HTTP-date Retry-After", async () => {
+    await seed(fixture.withReceipt, { ...fixture.withReceipt, id: 1003 });
+    const inTenSeconds = new Date(Date.now() + 10_000).toUTCString();
+    let n = 0;
+    stubFetch(() => {
+      n++;
+      if (n === 1) return busy(429, "3600");
+      if (n === 3) return busy(429, inTenSeconds);
+      return file();
+    });
+    const { waits, sleep } = sleeps();
+
+    const res = await downloadReceipts({ sleep });
+
+    expect(res.downloaded).toBe(2);
+    expect(waits[0]).toBe(30_000);
+    expect(waits[1]).toBeGreaterThan(8_000);
+    expect(waits[1]).toBeLessThanOrEqual(10_000);
+  });
+
+  it("gives up after one retry and reports the receipt as failed", async () => {
+    await seed(fixture.withReceipt);
+    const { calls } = stubFetch(() => busy(429, "1"));
+    const { waits, sleep } = sleeps();
+
+    const res = await downloadReceipts({ sleep });
+
+    expect(res.downloaded).toBe(0);
+    expect(res.failed).toEqual([{ expenseId: EXPENSE_ID, error: expect.stringContaining("429") }]);
+    expect(calls).toHaveLength(2);
+    expect(waits).toEqual([1000]);
+  });
+
+  it("times out a request that hangs and reports the receipt as failed", async () => {
+    await seed(fixture.withReceipt);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_input: string | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (!signal) return; // no timeout: hang (the test then times out)
+            signal.addEventListener("abort", () => reject(signal.reason));
+          }),
+      ),
+    );
+
+    const res = await downloadReceipts({ timeoutMs: 20, sleep: async () => {} });
+
+    expect(res.downloaded).toBe(0);
+    expect(res.failed).toEqual([
+      { expenseId: EXPENSE_ID, error: expect.stringMatching(/time ?out|abort/i) },
+    ]);
+  }, 5_000);
+});
+
 describe("expense_receipts resource", () => {
   it("runs after expenses and records failures in sync_state", async () => {
     await seed(fixture.withReceipt);
@@ -322,7 +416,7 @@ describe("fetch CLI --reset-resource expense_receipts", () => {
 
     const run = spawnSync(
       process.execPath,
-      // --dry-run: if the guard ever regresses, nothing beyond the reset runs.
+      // --dry-run: if the guard ever regresses, the dry run still writes nothing.
       ["--import", "tsx", "src/fetcher/cli.ts", "--reset-resource", "expense_receipts", "--dry-run"],
       { encoding: "utf8", env: process.env, timeout: 60_000 },
     );
