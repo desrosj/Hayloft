@@ -62,8 +62,6 @@ if (opts.resetResource === "expense_receipts" && !opts.force) {
   process.exit(1);
 }
 
-await migrate();
-
 const requested = (opts.resource ?? opts.resources)
   ?.split(",")
   .map((s) => s.trim())
@@ -79,15 +77,10 @@ if (requested) {
   }
 }
 
-if (opts.resetResource) {
-  const def = RESOURCES_BY_NAME.get(opts.resetResource);
-  if (!def) {
-    console.error(`Unknown resource: ${opts.resetResource}`);
-    process.exit(1);
-  }
-  console.log(`Wiping table: ${def.table}`);
-  await exec(`TRUNCATE TABLE ${def.table} CASCADE`);
-  await exec(`DELETE FROM sync_state WHERE resource = '${def.name.replace(/'/g, "''")}'`);
+const resetDef = opts.resetResource ? RESOURCES_BY_NAME.get(opts.resetResource) : undefined;
+if (opts.resetResource && !resetDef) {
+  console.error(`Unknown resource: ${opts.resetResource}`);
+  process.exit(1);
 }
 
 const SPINE_RESOURCES = new Set([
@@ -118,7 +111,9 @@ const toRun = requested
   ? requested.map((n) => RESOURCES_BY_NAME.get(n)!).filter(Boolean)
   : fetchOrder();
 
+// Before migrate and --reset-resource: a dry run writes nothing.
 if (opts.dryRun) {
+  if (resetDef) console.log(`\nDRY RUN — would wipe table: ${resetDef.table} (--reset-resource)`);
   console.log("\nDRY RUN — would fetch the following resources in order:\n");
   for (const r of toRun) {
     const params: string[] = [];
@@ -132,6 +127,14 @@ if (opts.dryRun) {
   }
   console.log();
   process.exit(0);
+}
+
+await migrate();
+
+if (resetDef) {
+  console.log(`Wiping table: ${resetDef.table}`);
+  await exec(`TRUNCATE TABLE ${resetDef.table} CASCADE`);
+  await q("DELETE FROM sync_state WHERE resource = @resource", { resource: resetDef.name });
 }
 
 const startedAt = new Date();
@@ -228,9 +231,18 @@ try {
   clearInterval(rateInterval);
 
   const endedAt = new Date();
+  // Receipts that failed are not archived: the run did not succeed.
+  const failedReceipts = receiptFailures.length;
   await q(
-    "UPDATE fetch_runs SET ended_at = @ended, status = 'success', records_seen = @seen, records_written = @written WHERE id = @id",
-    { ended: endedAt.toISOString(), seen: totalSeen, written: totalWritten, id: runId },
+    "UPDATE fetch_runs SET ended_at = @ended, status = @status, error = @err, records_seen = @seen, records_written = @written WHERE id = @id",
+    {
+      ended: endedAt.toISOString(),
+      status: failedReceipts > 0 ? "error" : "success",
+      err: failedReceipts > 0 ? `${failedReceipts} receipt(s) failed to download` : null,
+      seen: totalSeen,
+      written: totalWritten,
+      id: runId,
+    },
   );
 
   const dur = ((endedAt.getTime() - startedAt.getTime()) / 1000).toFixed(1);
