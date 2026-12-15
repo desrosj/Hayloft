@@ -20,6 +20,7 @@
 
 ## Done
 
+- [x] Migration export bundle: `npm run export` writes every table + receipt files into one zip (docs/export-format.md) !! #feature ^export-bundle
 - [x] Rebrand to Hayloft: rename wds-* Tailwind tokens, login/footer/wordmark, env defaults !!! #oss ^os-rebrand
 - [x] Docs for public release: README rewrite, LICENSE (MIT), CONTRIBUTING, issue templates !!! #oss ^os-docs
 - [x] Demo seed script (`npm run seed-demo`) for screenshots + contributor onboarding !! #oss ^os-seed
