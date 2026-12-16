@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import type pg from "pg";
 import yazl from "yazl";
 import { HAS_RECEIPT, RECEIPTS_TO_DOWNLOAD_SQL } from "../fetcher/receipts.js";
+import { RESOURCES_BY_NAME } from "../fetcher/resources.js";
 import { named, q, withTx } from "../lib/db.js";
 import { EXPORT_TABLES, exportResources } from "./tables.js";
 
@@ -132,6 +133,7 @@ export type FetchStatus = {
   resource: string;
   /** false when the resource has no sync_state row: never fetched. */
   recorded: boolean;
+  last_synced_at: Date | null;
   last_full_sync_at: Date | null;
   last_error: string | null;
 };
@@ -144,7 +146,7 @@ export async function fetchStatus(db?: pg.PoolClient): Promise<FetchStatus[]> {
   const names = exportResources();
   const found = await rows<Omit<FetchStatus, "recorded">>(
     db,
-    `SELECT resource, last_full_sync_at, last_error FROM sync_state
+    `SELECT resource, last_synced_at, last_full_sync_at, last_error FROM sync_state
       WHERE resource = ANY(@names::text[])`,
     { names },
   );
@@ -153,24 +155,66 @@ export async function fetchStatus(db?: pg.PoolClient): Promise<FetchStatus[]> {
     const r = byName.get(resource);
     return r
       ? { ...r, recorded: true }
-      : { resource, recorded: false, last_full_sync_at: null, last_error: null };
+      : {
+          resource,
+          recorded: false,
+          last_synced_at: null,
+          last_full_sync_at: null,
+          last_error: null,
+        };
   });
 }
 
 /**
  * Resources whose data may be incomplete: never fetched, never fully fetched
  * (only limited or partial runs), or whose last fetch failed or was skipped.
+ *
+ * A resource fetched per parent row (`perParent`, e.g. invoice payments per
+ * invoice) is also incomplete when a parent is, or when a parent was fetched
+ * again after the resource's last full fetch: it then ran over a parent list
+ * that may have lacked rows. Results are in the order of `status`.
  */
 export function incompleteFetches(status: FetchStatus[]): { resource: string; reason: string }[] {
-  const out: { resource: string; reason: string }[] = [];
-  for (const s of status) {
-    const reason = !s.recorded
+  const byName = new Map(status.map((s) => [s.resource, s]));
+  const reasons = new Map<string, string | null>();
+
+  function reasonFor(s: FetchStatus): string | null {
+    if (reasons.has(s.resource)) return reasons.get(s.resource) ?? null;
+    let reason = !s.recorded
       ? "never fetched"
       : s.last_error
         ? `last fetch failed: ${s.last_error}`
         : !s.last_full_sync_at
           ? "never fully fetched"
           : null;
+    const def = RESOURCES_BY_NAME.get(s.resource);
+    if (!reason && def?.perParent) {
+      for (const parentName of def.dependsOn ?? []) {
+        const parent = byName.get(parentName);
+        if (!parent) {
+          throw new Error(`${s.resource} is fetched per ${parentName}, whose fetch is not checked`);
+        }
+        if (reasonFor(parent)) {
+          reason = `fetched per ${parentName}, which is not completely fetched`;
+          break;
+        }
+        const parentFetched = Math.max(
+          parent.last_synced_at?.getTime() ?? 0,
+          parent.last_full_sync_at?.getTime() ?? 0,
+        );
+        if (s.last_full_sync_at!.getTime() < parentFetched) {
+          reason = `fetched before the latest fetch of ${parentName} (${new Date(parentFetched).toISOString()})`;
+          break;
+        }
+      }
+    }
+    reasons.set(s.resource, reason);
+    return reason;
+  }
+
+  const out: { resource: string; reason: string }[] = [];
+  for (const s of status) {
+    const reason = reasonFor(s);
     if (reason) out.push({ resource: s.resource, reason });
   }
   return out;

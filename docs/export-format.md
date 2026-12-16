@@ -14,11 +14,16 @@ and the number of receipt files. It refuses to write the bundle (exit 1):
 
 - while any exported resource has never completed a full fetch, or its last
   fetch failed or was skipped (for example Harvest answered 403, 404 or 422).
-  It lists those resources and the command to fetch them again
-  (`npm run fetch -- --resource <names>`). Line items count as part of
-  `invoices` and `estimates`, which embed them; receipts are covered by the
-  next check instead. Pass `--allow-incomplete-fetch` to write the bundle
-  anyway, with a warning; the manifest does not record this.
+  Invoice payments, invoice messages and estimate messages are fetched once
+  per invoice or estimate already in the archive, so they also count as
+  incomplete while `invoices` or `estimates` is, or when that parent was
+  fetched again after them (they may lack its newer rows). It lists those
+  resources and the command to fetch them again, parents first
+  (`npm run fetch -- --resource <names>`); a plain `npm run fetch` is the
+  simplest fix. Line items count as part of `invoices` and `estimates`, which
+  embed them; receipts are covered by the next check instead. Pass
+  `--allow-incomplete-fetch` to write the bundle anyway, with a warning; the
+  manifest does not record this.
 - while any expense has a receipt in Harvest that was never downloaded, or
   that changed in Harvest (different file name or size) since it was
   downloaded: it lists those expense ids and the command to fetch them

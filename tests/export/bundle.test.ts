@@ -14,7 +14,7 @@ import { join } from "node:path";
 import yauzl from "yauzl";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closePool, exec, q } from "../../src/lib/db.js";
-import { RESOURCES_BY_NAME } from "../../src/fetcher/resources.js";
+import { RESOURCES, RESOURCES_BY_NAME } from "../../src/fetcher/resources.js";
 import { upsertBatch } from "../../src/fetcher/upsert.js";
 import { EXPORT_TABLES, exportResources } from "../../src/export/tables.js";
 import {
@@ -369,6 +369,76 @@ describe("fetch status", () => {
     await markFetched();
     expect(incompleteFetches(await fetchStatus())).toEqual([]);
   });
+
+  it("flags payments and messages fetched before their parent's latest fetch", async () => {
+    await markFetched();
+    // invoices: a later --mode sync run; estimates: a later full run.
+    await exec(`
+      UPDATE sync_state SET last_synced_at = now() + interval '1 minute'
+        WHERE resource = 'invoices';
+      UPDATE sync_state SET last_synced_at = now() + interval '1 minute',
+                            last_full_sync_at = now() + interval '1 minute'
+        WHERE resource = 'estimates';
+    `);
+
+    const incomplete = incompleteFetches(await fetchStatus());
+
+    expect(incomplete.map((i) => i.resource)).toEqual([
+      "invoice_payments",
+      "invoice_messages",
+      "estimate_messages",
+    ]);
+    expect(incomplete[0]!.reason).toMatch(/invoices/);
+    expect(incomplete[2]!.reason).toMatch(/estimates/);
+  });
+
+  it("flags the payments and messages of an incomplete parent", async () => {
+    await markFetched();
+    await exec(`
+      UPDATE sync_state SET last_error = 'Harvest 403 at /invoices' WHERE resource = 'invoices';
+      DELETE FROM sync_state WHERE resource = 'estimates';
+    `);
+
+    const incomplete = incompleteFetches(await fetchStatus());
+
+    expect(incomplete.map((i) => i.resource)).toEqual([
+      "invoices",
+      "invoice_payments",
+      "invoice_messages",
+      "estimates",
+      "estimate_messages",
+    ]);
+    expect(incomplete[1]!.reason).toMatch(/invoices/);
+  });
+
+  it("does not flag resources whose dependsOn only orders the fetch", async () => {
+    await markFetched();
+    // expenses, projects, task_assignments, ... depend on these only for order.
+    await exec(`
+      UPDATE sync_state SET last_synced_at = now() + interval '1 minute',
+                            last_full_sync_at = now() + interval '1 minute'
+        WHERE resource IN ('clients', 'projects', 'tasks', 'users', 'expense_categories');
+    `);
+
+    expect(incompleteFetches(await fetchStatus())).toEqual([]);
+  });
+
+  it("knows exactly which resources are fetched per parent row", () => {
+    expect(RESOURCES.filter((r) => r.perParent).map((r) => r.name)).toEqual([
+      "user_teammates",
+      "expense_receipts",
+      "invoice_payments",
+      "invoice_messages",
+      "estimate_messages",
+    ]);
+    // An exported per-parent resource's parents must be checked by the export too.
+    for (const name of exportResources()) {
+      const def = RESOURCES_BY_NAME.get(name)!;
+      if (!def.perParent) continue;
+      expect(def.dependsOn?.length).toBeGreaterThan(0);
+      for (const parent of def.dependsOn!) expect(exportResources()).toContain(parent);
+    }
+  });
 });
 
 describe("npm run export", () => {
@@ -422,12 +492,39 @@ describe("npm run export", () => {
     expect(run.status).toBe(1);
     expect(run.stdout).toMatch(/invoice_payments\s+last fetch failed: Harvest 403/);
     expect(run.stdout).toMatch(/estimates\s+never fetched/);
-    expect(run.stderr).toContain("2 resource(s) not completely fetched");
-    expect(run.stderr).toContain("run: npm run fetch -- --resource invoice_payments,estimates");
+    expect(run.stdout).toMatch(/estimate_messages\s+.*estimates/);
+    expect(run.stderr).toContain("3 resource(s) not completely fetched");
+    expect(run.stderr).toContain(
+      "run: npm run fetch -- --resource invoice_payments,estimates,estimate_messages",
+    );
     expect(run.stderr).toContain("--allow-incomplete-fetch");
     expect(run.stdout).not.toMatch(/Exporting to/);
     expect(readFileSync(out, "utf8")).toBe("previous export");
     expect(readdirSync(dir)).toEqual(["export.zip"]);
+  });
+
+  it("names each resource and fetches parents before their per-parent children", async () => {
+    await seedFull();
+    await markFetched();
+    await exec(`
+      UPDATE sync_state SET last_error = 'Harvest 403 at /invoices' WHERE resource = 'invoices';
+      UPDATE sync_state SET last_full_sync_at = NULL
+        WHERE resource IN ('users', 'roles');
+    `);
+
+    const run = runCli("--out", join(dir, "export.zip"));
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("5 resource(s) not completely fetched");
+    for (const r of ["roles", "users", "invoices", "invoice_payments", "invoice_messages"]) {
+      expect(run.stderr).toMatch(new RegExp(`^\\s+- ${r}: \\S`, "m"));
+    }
+    // Fetch order: roles before users, invoices before its payments and messages.
+    expect(run.stderr).toContain(
+      "run: npm run fetch -- --resource roles,users,invoices,invoice_payments,invoice_messages",
+    );
+    expect(run.stderr).toMatch(/simplest.*: npm run fetch$/im);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("refuses a database that was never fetched", async () => {

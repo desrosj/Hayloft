@@ -86,9 +86,12 @@ refuses (exit 1) when it is not:
 
 - It prints the fetch status of every exported resource and refuses while any
   of them was never fully fetched, or its last fetch failed or was skipped
-  (for example because Harvest answered 403/404/422). It names the
-  `npm run fetch -- --resource …` command to retry them;
-  `--allow-incomplete-fetch` writes the bundle anyway, with a warning.
+  (for example because Harvest answered 403/404/422). Invoice payments and
+  messages and estimate messages are fetched per invoice or estimate, so they
+  also need fetching again after their invoices or estimates were. It names
+  the `npm run fetch -- --resource …` command to retry them (or just run
+  `npm run fetch`); `--allow-incomplete-fetch` writes the bundle anyway, with
+  a warning.
 - Receipts are downloaded from Harvest into your database and vanish with the
   account, so it lists the expenses whose receipt is not downloaded yet, or
   changed in Harvest since. Run `npm run fetch -- --resource expense_receipts`

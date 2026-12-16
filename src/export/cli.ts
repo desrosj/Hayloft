@@ -3,6 +3,7 @@ import { rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { closePool } from "../lib/db.js";
+import { fetchOrder } from "../fetcher/resources.js";
 import { exportResources } from "./tables.js";
 import {
   type FetchStatus,
@@ -78,11 +79,17 @@ const describeIncomplete = (incomplete: Incomplete) =>
 
 function refuseIncomplete(incomplete: Incomplete) {
   console.error(`✗ ${describeIncomplete(incomplete)}`);
-  console.error("  Fetch them again, then export again:");
-  // Listed in export order, which is also a valid fetch order.
-  const names = incomplete.map((i) => i.resource);
+  for (const i of incomplete) console.error(`  - ${i.resource}: ${brief(i.reason)}`);
+  // In fetch order: a parent (e.g. invoices) before what is fetched per parent
+  // row (its payments and messages).
+  const order = fetchOrder().map((r) => r.name);
+  const names = incomplete
+    .map((i) => i.resource)
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const all = names.length === exportResources().length;
+  console.error("  Fetch them again, in this order, then export again:");
   console.error(`  run: npm run fetch${all ? "" : ` -- --resource ${names.join(",")}`}`);
+  if (!all) console.error("  or, simplest, fetch everything: npm run fetch");
   console.error("  A resource Harvest refuses (403/404/422) keeps failing: check the token's");
   console.error("  permissions, or pass --allow-incomplete-fetch to export what the archive holds.\n");
   exitCode = 1;

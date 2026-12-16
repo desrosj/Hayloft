@@ -56,6 +56,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "users",
     table: "user_teammates",
     dependsOn: ["users"],
+    perParent: true,
   },
   {
     name: "clients",
@@ -136,6 +137,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "",
     table: "expense_receipts",
     dependsOn: ["expenses"],
+    perParent: true,
   },
   {
     name: "invoice_item_categories",
@@ -173,6 +175,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "invoice_payments",
     table: "invoice_payments",
     dependsOn: ["invoices"],
+    perParent: true,
   },
   {
     name: "invoice_messages",
@@ -181,6 +184,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "invoice_messages",
     table: "invoice_messages",
     dependsOn: ["invoices"],
+    perParent: true,
   },
   {
     name: "estimate_item_categories",
@@ -218,6 +222,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "estimate_messages",
     table: "estimate_messages",
     dependsOn: ["estimates"],
+    perParent: true,
   },
   {
     name: "time_entries",
