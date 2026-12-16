@@ -1,4 +1,4 @@
-import { harvestFetch, paginate, rateSnapshot } from "../lib/harvest.js";
+import { HarvestError, harvestFetch, paginate, rateSnapshot } from "../lib/harvest.js";
 import { getPool, q, qOne } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import type { FetchMode, ResourceDef } from "./types.js";
@@ -30,12 +30,13 @@ async function getLastSync(resource: string): Promise<string | undefined> {
   return row?.last_synced_at ?? undefined;
 }
 
+/** `notes`: undefined keeps the stored notes, null clears them. */
 async function setLastSync(
   resource: string,
   fullSync: boolean,
   total: number,
   error?: string,
-  notes?: string,
+  notes?: string | null,
 ) {
   const now = new Date().toISOString();
   await q(
@@ -47,7 +48,7 @@ async function setLastSync(
       last_full_sync_at = COALESCE(EXCLUDED.last_full_sync_at, sync_state.last_full_sync_at),
       total_records = EXCLUDED.total_records,
       last_error = EXCLUDED.last_error,
-      notes = COALESCE(EXCLUDED.notes, sync_state.notes)
+      notes = CASE WHEN @keepNotes THEN sync_state.notes ELSE EXCLUDED.notes END
     `,
     {
       resource,
@@ -56,6 +57,7 @@ async function setLastSync(
       total,
       err: error ?? null,
       notes: notes ?? null,
+      keepNotes: notes === undefined,
     },
   );
 }
@@ -82,17 +84,17 @@ export interface RunResourceResult {
   itemsWritten: number;
   /** expense_receipts only: receipts that could not be downloaded. */
   receiptFailures?: ReceiptResult["failed"];
+  /** Worth showing in the fetch summary, e.g. parents skipped as deleted in Harvest. */
+  notes?: string;
 }
 
 export async function runResource(opts: RunResourceOpts): Promise<RunResourceResult> {
   const { def, mode, limit, maxPages, startPage, since, onProgress } = opts;
 
   if (def.name === "user_teammates") return recordingErrors(def, () => runUserTeammates(opts));
-  if (def.name === "invoice_payments")
-    return recordingErrors(def, () => runInvoiceChildren(opts, "invoice_payments"));
-  if (def.name === "invoice_messages")
-    return recordingErrors(def, () => runInvoiceChildren(opts, "invoice_messages"));
-  if (def.name === "estimate_messages") return recordingErrors(def, () => runEstimateChildren(opts));
+  if (Object.hasOwn(PER_PARENT_CHILDREN, def.name)) {
+    return recordingErrors(def, () => runPerParentChildren(opts, def.name as PerParentChild));
+  }
   if (def.name === "company") return recordingErrors(def, () => runSingleton(opts));
   if (def.name === "expense_receipts") return runReceipts(opts);
 
@@ -255,91 +257,93 @@ async function runUserTeammates(opts: RunResourceOpts) {
   return { itemsSeen: seen, itemsWritten: written };
 }
 
-async function runInvoiceChildren(
-  opts: RunResourceOpts,
-  childTable: "invoice_payments" | "invoice_messages",
-) {
-  const { onProgress } = opts;
-  const envelopeKey = childTable;
-  const invoices = await q<{ id: number }>("SELECT id FROM invoices");
-  let seen = 0;
-  let written = 0;
-  let i = 0;
-  for (const inv of invoices) {
-    i++;
-    const path = `/invoices/${inv.id}/${childTable === "invoice_payments" ? "payments" : "messages"}`;
-    const current: Record<string, unknown>[] = [];
-    let complete = true;
-    for await (const { page } of paginate<Record<string, unknown>>(path)) {
-      const items = (page as unknown as Record<string, unknown>)[envelopeKey] as Record<
-        string,
-        unknown
-      >[];
-      if (!Array.isArray(items)) {
-        complete = false;
-        continue;
-      }
-      const rows = items.map((it) => ({ ...it, invoice_id: inv.id }));
-      const def = RESOURCES_BY_NAME.get(childTable)!;
-      const w = await upsertBatch({ ...def, table: childTable }, rows);
-      current.push(...items);
-      seen += rows.length;
-      written += w;
-    }
-    // Every page arrived: children Harvest no longer lists were removed there.
-    if (complete) await pruneChildren(childTable, "invoice_id", inv.id, current);
-    onProgress?.({
-      page: i,
-      totalPages: invoices.length,
-      itemsSeen: seen,
-      itemsWritten: written,
-      totalEntries: invoices.length,
-    });
+/** Children Harvest lists per parent, fetched for every parent in the archive. */
+const PER_PARENT_CHILDREN = {
+  invoice_payments: { parents: "invoices", parentKey: "invoice_id", segment: "payments" },
+  invoice_messages: { parents: "invoices", parentKey: "invoice_id", segment: "messages" },
+  estimate_messages: { parents: "estimates", parentKey: "estimate_id", segment: "messages" },
+} as const;
+type PerParentChild = keyof typeof PER_PARENT_CHILDREN;
+
+/**
+ * Whether `err`, from the first page of a parent's children, means that the
+ * parent was deleted in Harvest: a 404, confirmed by the parent itself
+ * answering 404. Any other error, or a parent that still exists, is not a
+ * deletion: it fails the resource rather than skip children Harvest still has.
+ */
+async function parentDeleted(parentPath: string, err: unknown): Promise<boolean> {
+  if (!(err instanceof HarvestError) || err.status !== 404) return false;
+  try {
+    await harvestFetch(parentPath);
+    return false;
+  } catch (parentErr) {
+    if (parentErr instanceof HarvestError && parentErr.status === 404) return true;
+    throw parentErr;
   }
-  await setLastSync(childTable, true, written);
-  return { itemsSeen: seen, itemsWritten: written };
 }
 
-async function runEstimateChildren(opts: RunResourceOpts) {
+async function runPerParentChildren(
+  opts: RunResourceOpts,
+  childTable: PerParentChild,
+): Promise<RunResourceResult> {
   const { onProgress } = opts;
-  const estimates = await q<{ id: number }>("SELECT id FROM estimates");
+  const { parents, parentKey, segment } = PER_PARENT_CHILDREN[childTable];
+  const def = RESOURCES_BY_NAME.get(childTable)!;
+  // Identifiers come from PER_PARENT_CHILDREN only.
+  const parentRows = await q<{ id: number }>(`SELECT id FROM ${parents} ORDER BY id`);
+  const deleted: number[] = [];
   let seen = 0;
   let written = 0;
   let i = 0;
-  for (const est of estimates) {
+  for (const parent of parentRows) {
     i++;
+    const parentPath = `/${parents}/${parent.id}`;
     const current: Record<string, unknown>[] = [];
     let complete = true;
-    for await (const { page } of paginate<Record<string, unknown>>(
-      `/estimates/${est.id}/messages`,
-    )) {
-      const items = (page as unknown as Record<string, unknown>).estimate_messages as Record<
-        string,
-        unknown
-      >[];
-      if (!Array.isArray(items)) {
-        complete = false;
-        continue;
+    let pages = 0;
+    try {
+      for await (const { page } of paginate<Record<string, unknown>>(
+        `${parentPath}/${segment}`,
+      )) {
+        pages++;
+        const items = (page as unknown as Record<string, unknown>)[childTable] as Record<
+          string,
+          unknown
+        >[];
+        if (!Array.isArray(items)) {
+          complete = false;
+          continue;
+        }
+        const rows = items.map((it) => ({ ...it, [parentKey]: parent.id }));
+        const w = await upsertBatch(def, rows);
+        current.push(...items);
+        seen += rows.length;
+        written += w;
       }
-      const rows = items.map((it) => ({ ...it, estimate_id: est.id }));
-      const def = RESOURCES_BY_NAME.get("estimate_messages")!;
-      const w = await upsertBatch({ ...def, table: "estimate_messages" }, rows);
-      current.push(...items);
-      seen += rows.length;
-      written += w;
+    } catch (err) {
+      // Only before any page arrived: a 404 later on is not a clean deletion.
+      if (pages > 0 || !(await parentDeleted(parentPath, err))) throw err;
+      // Deleted in Harvest: keep what the archive holds for it, and say so.
+      deleted.push(parent.id);
+      complete = false;
     }
-    // Every page arrived: messages Harvest no longer lists were removed there.
-    if (complete) await pruneChildren("estimate_messages", "estimate_id", est.id, current);
+    // Every page arrived: children Harvest no longer lists were removed there.
+    if (complete) await pruneChildren(childTable, parentKey, parent.id, current);
     onProgress?.({
       page: i,
-      totalPages: estimates.length,
+      totalPages: parentRows.length,
       itemsSeen: seen,
       itemsWritten: written,
-      totalEntries: estimates.length,
+      totalEntries: parentRows.length,
     });
   }
-  await setLastSync("estimate_messages", true, written);
-  return { itemsSeen: seen, itemsWritten: written };
+  const one = parents.slice(0, -1);
+  const notes =
+    deleted.length > 0
+      ? `Skipped ${deleted.length} ${deleted.length === 1 ? one : parents} deleted in Harvest: ${deleted.join(", ")}`
+      : undefined;
+  await setLastSync(childTable, true, written, undefined, notes ?? null);
+  return { itemsSeen: seen, itemsWritten: written, notes };
 }
 
 export { rateSnapshot };

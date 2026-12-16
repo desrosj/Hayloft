@@ -91,7 +91,9 @@ function refuseIncomplete(incomplete: Incomplete) {
   console.error(`  run: npm run fetch${all ? "" : ` -- --resource ${names.join(",")}`}`);
   if (!all) console.error("  or, simplest, fetch everything: npm run fetch");
   console.error("  A resource Harvest refuses (403/404/422) keeps failing: check the token's");
-  console.error("  permissions, or pass --allow-incomplete-fetch to export what the archive holds.\n");
+  console.error("  permissions (a 404 can also be a record deleted in Harvest: see");
+  console.error('  "Deleted records" in docs/export-format.md), or pass --allow-incomplete-fetch');
+  console.error("  to export what the archive holds.\n");
   exitCode = 1;
 }
 

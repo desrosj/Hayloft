@@ -47,13 +47,14 @@ describe("sync_state after a failed fetch", () => {
 
   it("records the error of estimate messages and of the company singleton", async () => {
     await upsertBatch(RESOURCES_BY_NAME.get("estimates")!, [{ id: 77 }]);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 404 })));
+    // (A 404 for an estimate's messages means the estimate was deleted: see children.test.ts.)
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 403 })));
 
-    await expect(run("estimate_messages")).rejects.toThrow(/404/);
-    await expect(run("company")).rejects.toThrow(/404/);
+    await expect(run("estimate_messages")).rejects.toThrow(/403/);
+    await expect(run("company")).rejects.toThrow(/403/);
 
-    expect((await state("estimate_messages"))!.last_error).toMatch(/404/);
-    expect((await state("company"))!.last_error).toMatch(/404/);
+    expect((await state("estimate_messages"))!.last_error).toMatch(/403/);
+    expect((await state("company"))!.last_error).toMatch(/403/);
   });
 
   it("clears the error on the next successful fetch", async () => {

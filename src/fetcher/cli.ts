@@ -170,6 +170,7 @@ if (opts.pages) console.log(`├─ Pages: ${opts.pages} pages per resource`);
 console.log(`└─ Run id: ${runId}\n`);
 
 const skipped: { name: string; reason: string }[] = [];
+const notes: { name: string; note: string }[] = [];
 // Receipts are lost for good once Harvest is cancelled, so failures here are
 // never treated as skippable: they are listed and fail the run (exit 1).
 const receiptFailures: { expenseId: number; error: string }[] = [];
@@ -202,6 +203,7 @@ try {
       });
 
       receiptFailures.push(...(result.receiptFailures ?? []));
+      if (result.notes) notes.push({ name: def.name, note: result.notes });
       bar.update(bar.getTotal(), {
         status: `done · ${result.itemsWritten} written${
           result.receiptFailures?.length ? ` · ${result.receiptFailures.length} FAILED` : ""
@@ -253,6 +255,12 @@ try {
     for (const s of skipped) {
       console.log(`  - ${s.name}: ${s.reason.slice(0, 100)}`);
     }
+    console.log();
+  }
+
+  if (notes.length > 0) {
+    console.log("\nNotes:");
+    for (const n of notes) console.log(`  - ${n.name}: ${n.note}`);
     console.log();
   }
 

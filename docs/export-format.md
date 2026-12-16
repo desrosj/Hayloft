@@ -150,7 +150,10 @@ no longer lists are removed from `invoice_line_items`, `estimate_line_items`,
 Hayloft never deletes top-level records (time entries, expenses, invoices,
 clients and so on) that were deleted in Harvest. An archive that has been
 fetched into over time can still hold them, with their child rows, and exports
-them like any other row. For a migration export that matches Harvest exactly,
+them like any other row. An invoice or estimate deleted in Harvest answers 404
+when its payments or messages are fetched: the fetch keeps what the archive
+holds for it, goes on with the others, and lists its id in the fetch notes
+(the `npm run fetch` summary and `sync_state.notes`). For a migration export that matches Harvest exactly,
 run the final `npm run fetch` into a fresh, empty database while the Harvest
 account is still active, and export from that database.
 

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yauzl from "yauzl";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closePool, q } from "../../src/lib/db.js";
+import { closePool, exec, q, qOne } from "../../src/lib/db.js";
 import { RESOURCES_BY_NAME } from "../../src/fetcher/resources.js";
 import { runResource } from "../../src/fetcher/runner.js";
 import { upsertBatch } from "../../src/fetcher/upsert.js";
-import { writeBundle } from "../../src/export/bundle.js";
+import { fetchStatus, incompleteFetches, writeBundle } from "../../src/export/bundle.js";
 import { resetDb } from "../helpers/db.js";
 
 /**
@@ -211,5 +211,122 @@ describe("children fetched per parent", () => {
     await expect(run("invoice_payments")).rejects.toThrow(/404/);
 
     expect(await ids("invoice_payments", "invoice_id", 42)).toEqual([1, 2]);
+  });
+});
+
+describe("children of a parent deleted in Harvest", () => {
+  const state = (resource: string) =>
+    qOne<{ last_error: string | null; last_full_sync_at: Date | null; notes: string | null }>(
+      "SELECT last_error, last_full_sync_at, notes FROM sync_state WHERE resource = @resource",
+      { resource },
+    );
+
+  beforeEach(async () => {
+    // Invoices 42, 43, 44 and estimates 77, 78, fully fetched an hour ago.
+    await upsertBatch(RESOURCES_BY_NAME.get("invoices")!, [{ id: 42 }, { id: 43 }, { id: 44 }]);
+    await upsertBatch(RESOURCES_BY_NAME.get("estimates")!, [{ id: 77 }, { id: 78 }]);
+    await exec(`
+      INSERT INTO sync_state (resource, last_synced_at, last_full_sync_at)
+      SELECT r, now() - interval '1 hour', now() - interval '1 hour'
+        FROM unnest(ARRAY['invoices', 'estimates']) AS r;
+      INSERT INTO invoice_payments (id, invoice_id, raw_json) VALUES (9, 43, '{"id": 9}');
+    `);
+  });
+
+  it("skips an invoice that 404s, fetches the others and notes the skipped id", async () => {
+    // /invoices/43/payments and /invoices/43 itself answer 404.
+    stubApi({
+      "/invoices/42/payments": [{ invoice_payments: [{ id: 1 }] }],
+      "/invoices/44/payments": [{ invoice_payments: [{ id: 3 }] }],
+    });
+
+    const result = await run("invoice_payments");
+
+    expect(await ids("invoice_payments", "invoice_id", 42)).toEqual([1]);
+    expect(await ids("invoice_payments", "invoice_id", 44)).toEqual([3]);
+    // Hayloft never deletes the local parent or its children.
+    expect(await ids("invoice_payments", "invoice_id", 43)).toEqual([9]);
+    expect(await q("SELECT id FROM invoices WHERE id = 43")).toHaveLength(1);
+    const s = await state("invoice_payments");
+    expect(s).toMatchObject({ last_error: null, last_full_sync_at: expect.any(Date) });
+    expect(s!.notes).toBe("Skipped 1 invoice deleted in Harvest: 43");
+    expect(result.notes).toBe(s!.notes);
+    const incomplete = incompleteFetches(await fetchStatus()).map((i) => i.resource);
+    expect(incomplete).not.toContain("invoice_payments");
+  });
+
+  it("notes every skipped parent, for invoice and estimate messages alike", async () => {
+    stubApi({
+      "/invoices/44/messages": [{ invoice_messages: [{ id: 11 }] }],
+      "/estimates/77/messages": [{ estimate_messages: [{ id: 21 }] }],
+    });
+
+    await run("invoice_messages");
+    await run("estimate_messages");
+
+    expect(await ids("invoice_messages", "invoice_id", 44)).toEqual([11]);
+    expect(await ids("estimate_messages", "estimate_id", 77)).toEqual([21]);
+    expect((await state("invoice_messages"))!.notes).toBe(
+      "Skipped 2 invoices deleted in Harvest: 42, 43",
+    );
+    expect((await state("estimate_messages"))!.notes).toBe(
+      "Skipped 1 estimate deleted in Harvest: 78",
+    );
+    const incomplete = incompleteFetches(await fetchStatus()).map((i) => i.resource);
+    expect(incomplete).not.toContain("invoice_messages");
+    expect(incomplete).not.toContain("estimate_messages");
+
+    // A later run with nothing skipped clears the note.
+    stubApi({
+      "/invoices/42/messages": [{ invoice_messages: [] }],
+      "/invoices/43/messages": [{ invoice_messages: [] }],
+      "/invoices/44/messages": [{ invoice_messages: [{ id: 11 }] }],
+    });
+    const again = await run("invoice_messages");
+    expect(again.notes).toBeUndefined();
+    expect((await state("invoice_messages"))!.notes).toBeNull();
+  });
+
+  it("fails the resource when the parent still exists in Harvest", async () => {
+    stubApi({
+      "/invoices/42/payments": [{ invoice_payments: [{ id: 1 }] }],
+      "/invoices/43": [{ id: 43 }],
+      "/invoices/44/payments": [{ invoice_payments: [{ id: 3 }] }],
+    });
+
+    await expect(run("invoice_payments")).rejects.toThrow(/404 at \/invoices\/43\/payments/);
+
+    expect((await state("invoice_payments"))!.last_error).toMatch(/404/);
+    const incomplete = incompleteFetches(await fetchStatus()).map((i) => i.resource);
+    expect(incomplete).toContain("invoice_payments");
+  });
+
+  it("fails the resource on a 500 for one parent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith("/43/payments")) return new Response("oops", { status: 500 });
+        return Response.json({ invoice_payments: [], next_page: null });
+      }),
+    );
+    // harvestFetch waits 1-15 s between 5xx retries: skip those waits. (Fake
+    // timers would also fire the pool's 30 s idle timeout mid-run.)
+    const realSetTimeout = globalThis.setTimeout;
+    const quick = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn: () => void, ms?: number) =>
+        realSetTimeout(fn, ms !== undefined && ms <= 15_000 ? 0 : ms)) as typeof setTimeout);
+    try {
+      await expect(run("invoice_payments")).rejects.toThrow(/500 at \/invoices\/43\/payments/);
+    } finally {
+      quick.mockRestore();
+    }
+
+    const s = await state("invoice_payments");
+    expect(s!.last_error).toMatch(/500/);
+    expect(s!.notes).toBeNull();
+    const incomplete = incompleteFetches(await fetchStatus()).map((i) => i.resource);
+    expect(incomplete).toContain("invoice_payments");
   });
 });

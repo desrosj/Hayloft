@@ -497,6 +497,8 @@ describe("npm run export", () => {
     expect(run.stderr).toContain(
       "run: npm run fetch -- --resource invoice_payments,estimates,estimate_messages",
     );
+    // A 404 may be a record deleted in Harvest.
+    expect(run.stderr).toMatch(/404[^]*"Deleted records" in docs\/export-format\.md/);
     expect(run.stderr).toContain("--allow-incomplete-fetch");
     expect(run.stdout).not.toMatch(/Exporting to/);
     expect(readFileSync(out, "utf8")).toBe("previous export");

@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { closePool, exec, q, qScalar } from "../../src/lib/db.js";
 import { RESOURCES_BY_NAME } from "../../src/fetcher/resources.js";
@@ -67,5 +70,47 @@ describe("npm run fetch with receipt failures", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: "error", ended_at: expect.any(Date) });
     expect(runs[0]!.error).toMatch(/\b1 receipt\(s\) failed to download/);
+  });
+});
+
+describe("npm run fetch with an invoice deleted in Harvest", () => {
+  it("fetches the other invoices' payments and names the skipped one in the summary", async () => {
+    await upsertBatch(RESOURCES_BY_NAME.get("invoices")!, [{ id: 42 }, { id: 43 }]);
+    const dir = mkdtempSync(join(tmpdir(), "hayloft-fetch-cli-"));
+    try {
+      // Invoice 43 and its payments answer 404: deleted in Harvest.
+      const stub = join(dir, "harvest.json");
+      writeFileSync(
+        stub,
+        JSON.stringify({
+          "/invoices/42/payments": { body: { invoice_payments: [{ id: 1 }], next_page: null } },
+        }),
+      );
+
+      const run = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "--import",
+          "./tests/helpers/harvest-stub.ts",
+          "src/fetcher/cli.ts",
+          "--resource",
+          "invoice_payments",
+          "--no-search-index",
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HAYLOFT_TEST_HARVEST_STUB: stub },
+          timeout: 60_000,
+        },
+      );
+
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("invoice_payments: Skipped 1 invoice deleted in Harvest: 43");
+      expect(await qScalar<number>("SELECT count(*)::int FROM invoice_payments")).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
