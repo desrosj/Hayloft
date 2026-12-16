@@ -23,6 +23,7 @@ program
   .option("--dry-run", "Show what would be fetched, write nothing")
   .option("--list", "List known resources and exit")
   .option("--reset-resource <name>", "TRUNCATE one table before refetching")
+  .option("--force", "Required with --reset-resource expense_receipts")
   .option("--no-search-index", "Skip rebuilding the FTS search index at the end")
   .parse(process.argv);
 
@@ -37,6 +38,7 @@ const opts = program.opts<{
   dryRun?: boolean;
   list?: boolean;
   resetResource?: string;
+  force?: boolean;
   searchIndex: boolean;
 }>();
 
@@ -50,7 +52,15 @@ if (opts.list) {
   process.exit(0);
 }
 
-await migrate();
+// Stored receipt files may no longer exist in Harvest (e.g. after cancelling),
+// so wiping them needs an explicit --force.
+if (opts.resetResource === "expense_receipts" && !opts.force) {
+  console.error(
+    "Refusing to wipe expense_receipts: stored receipt files may be irrecoverable " +
+      "(Harvest may no longer have them). Re-run with --force if you are sure.",
+  );
+  process.exit(1);
+}
 
 const requested = (opts.resource ?? opts.resources)
   ?.split(",")
@@ -67,15 +77,10 @@ if (requested) {
   }
 }
 
-if (opts.resetResource) {
-  const def = RESOURCES_BY_NAME.get(opts.resetResource);
-  if (!def) {
-    console.error(`Unknown resource: ${opts.resetResource}`);
-    process.exit(1);
-  }
-  console.log(`Wiping table: ${def.table}`);
-  await exec(`TRUNCATE TABLE ${def.table} CASCADE`);
-  await exec(`DELETE FROM sync_state WHERE resource = '${def.name.replace(/'/g, "''")}'`);
+const resetDef = opts.resetResource ? RESOURCES_BY_NAME.get(opts.resetResource) : undefined;
+if (opts.resetResource && !resetDef) {
+  console.error(`Unknown resource: ${opts.resetResource}`);
+  process.exit(1);
 }
 
 const SPINE_RESOURCES = new Set([
@@ -106,7 +111,9 @@ const toRun = requested
   ? requested.map((n) => RESOURCES_BY_NAME.get(n)!).filter(Boolean)
   : fetchOrder();
 
+// Before migrate and --reset-resource: a dry run writes nothing.
 if (opts.dryRun) {
+  if (resetDef) console.log(`\nDRY RUN — would wipe table: ${resetDef.table} (--reset-resource)`);
   console.log("\nDRY RUN — would fetch the following resources in order:\n");
   for (const r of toRun) {
     const params: string[] = [];
@@ -120,6 +127,14 @@ if (opts.dryRun) {
   }
   console.log();
   process.exit(0);
+}
+
+await migrate();
+
+if (resetDef) {
+  console.log(`Wiping table: ${resetDef.table}`);
+  await exec(`TRUNCATE TABLE ${resetDef.table} CASCADE`);
+  await q("DELETE FROM sync_state WHERE resource = @resource", { resource: resetDef.name });
 }
 
 const startedAt = new Date();
@@ -155,6 +170,10 @@ if (opts.pages) console.log(`├─ Pages: ${opts.pages} pages per resource`);
 console.log(`└─ Run id: ${runId}\n`);
 
 const skipped: { name: string; reason: string }[] = [];
+const notes: { name: string; note: string }[] = [];
+// Receipts are lost for good once Harvest is cancelled, so failures here are
+// never treated as skippable: they are listed and fail the run (exit 1).
+const receiptFailures: { expenseId: number; error: string }[] = [];
 
 try {
   for (const def of toRun) {
@@ -183,7 +202,13 @@ try {
         },
       });
 
-      bar.update(bar.getTotal(), { status: `done · ${result.itemsWritten} written` });
+      receiptFailures.push(...(result.receiptFailures ?? []));
+      if (result.notes) notes.push({ name: def.name, note: result.notes });
+      bar.update(bar.getTotal(), {
+        status: `done · ${result.itemsWritten} written${
+          result.receiptFailures?.length ? ` · ${result.receiptFailures.length} FAILED` : ""
+        }`,
+      });
       totalSeen += result.itemsSeen;
       totalWritten += result.itemsWritten;
     } catch (err) {
@@ -208,9 +233,18 @@ try {
   clearInterval(rateInterval);
 
   const endedAt = new Date();
+  // Receipts that failed are not archived: the run did not succeed.
+  const failedReceipts = receiptFailures.length;
   await q(
-    "UPDATE fetch_runs SET ended_at = @ended, status = 'success', records_seen = @seen, records_written = @written WHERE id = @id",
-    { ended: endedAt.toISOString(), seen: totalSeen, written: totalWritten, id: runId },
+    "UPDATE fetch_runs SET ended_at = @ended, status = @status, error = @err, records_seen = @seen, records_written = @written WHERE id = @id",
+    {
+      ended: endedAt.toISOString(),
+      status: failedReceipts > 0 ? "error" : "success",
+      err: failedReceipts > 0 ? `${failedReceipts} receipt(s) failed to download` : null,
+      seen: totalSeen,
+      written: totalWritten,
+      id: runId,
+    },
   );
 
   const dur = ((endedAt.getTime() - startedAt.getTime()) / 1000).toFixed(1);
@@ -221,6 +255,12 @@ try {
     for (const s of skipped) {
       console.log(`  - ${s.name}: ${s.reason.slice(0, 100)}`);
     }
+    console.log();
+  }
+
+  if (notes.length > 0) {
+    console.log("\nNotes:");
+    for (const n of notes) console.log(`  - ${n.name}: ${n.note}`);
     console.log();
   }
 
@@ -235,6 +275,18 @@ try {
     }
   } else {
     console.log();
+  }
+
+  if (receiptFailures.length > 0) {
+    console.error(
+      `✗ ${receiptFailures.length} expense receipt(s) could not be downloaded — they are NOT archived:`,
+    );
+    for (const f of receiptFailures) {
+      console.error(`  - expense ${f.expenseId}: ${f.error}`);
+    }
+    console.error("\nRe-run `npm run fetch -- -r expense_receipts` to retry them.\n");
+    await closePool();
+    process.exit(1);
   }
 } catch (err) {
   multibar.stop();

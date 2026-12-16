@@ -6,6 +6,7 @@
  */
 import { getPool, named, closePool } from "../lib/db.js";
 import { rebuildSearchIndex } from "../fetcher/search.js";
+import { seedDemoExpenses } from "./demo-expenses.js";
 
 // Deterministic PRNG so re-runs produce identical data.
 function mulberry32(seed: number) {
@@ -193,6 +194,7 @@ for (let d = 540; d >= 1; d--) {
   }
 }
 
+const demoInvoices: { id: number; client_id: number }[] = [];
 let invoiceId = 60_000;
 let lineId = 70_000;
 for (let month = 17; month >= 0; month--) {
@@ -202,6 +204,7 @@ for (let month = 17; month >= 0; month--) {
     const amount = Math.round((4000 + rand() * 21000) / 100) * 100;
     const paid = month > 1 || rand() < 0.5;
     const id = invoiceId++;
+    demoInvoices.push({ id, client_id: c.id });
     await upsert("invoices", {
       id,
       client_id: c.id,
@@ -240,7 +243,16 @@ for (let month = 17; month >= 0; month--) {
   }
 }
 
-console.log(`✓ ${users.length} people, ${clients.length} clients, ${projects.length} projects, ${totalEntries} time entries, ${invoiceId - 60_000} invoices`);
+const exp = await seedDemoExpenses({
+  upsert,
+  rand,
+  userIds: users.map((u) => u.id),
+  projects,
+  invoices: demoInvoices,
+  daysAgo,
+});
+
+console.log(`✓ ${users.length} people, ${clients.length} clients, ${projects.length} projects, ${totalEntries} time entries, ${invoiceId - 60_000} invoices, ${exp.expenses} expenses (${exp.receiptsStored} receipt files)`);
 
 console.log("Rebuilding search index…");
 await rebuildSearchIndex();

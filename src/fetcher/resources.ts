@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { ResourceDef } from "./types.js";
-import { upsertBatch } from "./upsert.js";
+import { pruneChildren, upsertBatch } from "./upsert.js";
 
 async function upsertChildren(
   executor: pg.PoolClient | pg.Pool,
@@ -18,7 +18,11 @@ async function upsertChildren(
     table,
   };
   // Use the same client/pool we were given so this stays inside any open tx.
-  await upsertBatch(def, rows, "release" in executor ? (executor as pg.PoolClient) : undefined);
+  const client = "release" in executor ? (executor as pg.PoolClient) : undefined;
+  await upsertBatch(def, rows, client);
+  // The parent embeds its full child list: children not in it were removed
+  // in Harvest.
+  await pruneChildren(table, parentField, parentId, items, client);
 }
 
 export const RESOURCES: ResourceDef[] = [
@@ -52,6 +56,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "users",
     table: "user_teammates",
     dependsOn: ["users"],
+    perParent: true,
   },
   {
     name: "clients",
@@ -106,6 +111,35 @@ export const RESOURCES: ResourceDef[] = [
     supportsUpdatedSince: true,
   },
   {
+    name: "expense_categories",
+    label: "Expense categories",
+    path: "/expense_categories",
+    envelopeKey: "expense_categories",
+    table: "expense_categories",
+    supportsUpdatedSince: true,
+  },
+  {
+    name: "expenses",
+    label: "Expenses",
+    path: "/expenses",
+    envelopeKey: "expenses",
+    table: "expenses",
+    dependsOn: ["projects", "users", "expense_categories"],
+    supportsUpdatedSince: true,
+    jsonFields: ["receipt"],
+  },
+  {
+    // Not an API listing: downloads the receipt file of each expense
+    // (see runReceipts in runner.ts).
+    name: "expense_receipts",
+    label: "Expense receipts",
+    path: "",
+    envelopeKey: "",
+    table: "expense_receipts",
+    dependsOn: ["expenses"],
+    perParent: true,
+  },
+  {
     name: "invoice_item_categories",
     label: "Invoice item categories",
     path: "/invoice_item_categories",
@@ -141,6 +175,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "invoice_payments",
     table: "invoice_payments",
     dependsOn: ["invoices"],
+    perParent: true,
   },
   {
     name: "invoice_messages",
@@ -149,6 +184,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "invoice_messages",
     table: "invoice_messages",
     dependsOn: ["invoices"],
+    perParent: true,
   },
   {
     name: "estimate_item_categories",
@@ -186,6 +222,7 @@ export const RESOURCES: ResourceDef[] = [
     envelopeKey: "estimate_messages",
     table: "estimate_messages",
     dependsOn: ["estimates"],
+    perParent: true,
   },
   {
     name: "time_entries",

@@ -237,6 +237,58 @@ CREATE INDEX IF NOT EXISTS idx_time_entries_client   ON time_entries(client_id, 
 CREATE INDEX IF NOT EXISTS idx_time_entries_task     ON time_entries(task_id);
 CREATE INDEX IF NOT EXISTS idx_time_entries_invoice  ON time_entries(invoice_id);
 
+-- ─── Expenses ────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS expense_categories (
+  id          BIGINT PRIMARY KEY,
+  name        TEXT,
+  unit_name   TEXT,
+  unit_price  NUMERIC,
+  is_active   BOOLEAN,
+  created_at  TIMESTAMPTZ,
+  updated_at  TIMESTAMPTZ,
+  raw_json    JSONB
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id                    BIGINT PRIMARY KEY,
+  spent_date            DATE,
+  user_id               BIGINT,
+  client_id             BIGINT,
+  project_id            BIGINT,
+  expense_category_id   BIGINT,
+  user_assignment_id    BIGINT,
+  invoice_id            BIGINT,
+  notes                 TEXT,
+  units                 NUMERIC,
+  total_cost            NUMERIC,
+  billable              BOOLEAN,
+  is_billed             BOOLEAN,
+  is_closed             BOOLEAN,
+  is_locked             BOOLEAN,
+  locked_reason         TEXT,
+  receipt               JSONB,
+  created_at            TIMESTAMPTZ,
+  updated_at            TIMESTAMPTZ,
+  raw_json              JSONB
+);
+CREATE INDEX IF NOT EXISTS idx_expenses_date     ON expenses(spent_date);
+CREATE INDEX IF NOT EXISTS idx_expenses_project  ON expenses(project_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_client   ON expenses(client_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_invoice  ON expenses(invoice_id);
+
+-- Receipt files, downloaded from the URLs in expenses.receipt. Stored in
+-- Postgres (not on disk) because the host's disk may be ephemeral.
+-- file_name/file_size mirror expenses.receipt so a changed file is re-fetched.
+CREATE TABLE IF NOT EXISTS expense_receipts (
+  expense_id     BIGINT PRIMARY KEY,
+  file_name      TEXT NOT NULL,
+  content_type   TEXT,
+  file_size      BIGINT,
+  sha256         TEXT NOT NULL,
+  content        BYTEA NOT NULL,
+  downloaded_at  TIMESTAMPTZ NOT NULL
+);
+
 -- ─── Invoices ────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS invoice_item_categories (
   id              BIGINT PRIMARY KEY,

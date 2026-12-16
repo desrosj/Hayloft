@@ -103,3 +103,25 @@ export async function upsertBatch(
 
   return written;
 }
+
+/**
+ * Deletes the children of one parent that Harvest no longer lists. Call only
+ * with the parent's complete, current child list (`items`); if any item has
+ * no numeric id, nothing is deleted. `table` and `parentKey` come from code,
+ * never from input.
+ */
+export async function pruneChildren(
+  table: string,
+  parentKey: string,
+  parentId: number,
+  items: Record<string, unknown>[],
+  client?: pg.PoolClient,
+): Promise<void> {
+  const keep = items.map((i) => i.id);
+  if (!keep.every((id): id is number => typeof id === "number")) return;
+  const { text, values } = named(
+    `DELETE FROM ${table} WHERE ${parentKey} = @parent AND NOT (id = ANY(@keep::bigint[]))`,
+    { parent: parentId, keep },
+  );
+  await (client ?? getPool()).query(text, values);
+}

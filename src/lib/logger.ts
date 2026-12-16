@@ -9,6 +9,11 @@ const runStamp = new Date().toISOString().replace(/[:.]/g, "-");
 const isDev = process.env.NODE_ENV !== "production";
 
 export function createLogger(name: string) {
+  // Tests (vitest sets NODE_ENV=test): no output, no log files, no transport
+  // workers. LOG_LEVEL still overrides when debugging a test.
+  if (process.env.NODE_ENV === "test") {
+    return pino({ name, level: process.env.LOG_LEVEL ?? "silent", base: { name } });
+  }
   // Synchronous stdout (or pretty in dev) — avoids async-transport flush issues on early exit.
   return pino({
     name,

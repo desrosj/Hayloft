@@ -28,6 +28,13 @@ export interface ResourceDef {
   isReportsApi?: boolean;
   /** other resources that must be fetched first */
   dependsOn?: string[];
+  /**
+   * Fetched once per row of its `dependsOn` resources already in the archive
+   * (e.g. `/invoices/{id}/payments` for every stored invoice), so it is only
+   * as complete as those were when it ran. For other resources `dependsOn`
+   * only orders the fetch.
+   */
+  perParent?: boolean;
   /** column mapping: API field → SQL column (defaults to identity) */
   fieldMap?: Record<string, string>;
   /** fields that need JSON-stringifying before insert */
